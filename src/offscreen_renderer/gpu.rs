@@ -75,7 +75,12 @@ pub(super) struct GpuResources {
     /// into two half-coloured segments, one unbonded atom into a cross.
     pub(super) bond_line_pipeline: PipelineSet,
     pub(super) atom_cross_pipeline: PipelineSet,
+    /// Sphere impostors. Draws the molecule's atoms in the `Circles` style and
+    /// the large-molecule fallback, and every overlay sphere impostor.
     pub(super) circles_pipeline: PipelineSet,
+    /// `circles_pipeline` with `fs_outlined`: the molecule's own `Circles`
+    /// atoms while a sphere outline is set. Never used for overlays.
+    pub(super) circles_outlined_pipeline: PipelineSet,
     pub(super) bond_pipeline: PipelineSet,
     pub(super) uniform_buffer: wgpu::Buffer,
     pub(super) uniform_bind_group: wgpu::BindGroup,
@@ -164,10 +169,11 @@ pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
         ],
         viewport: [1.0, 1.0],
         focal: 1.0,
-        _pad: 0.0,
+        outline_px: 0.0,
         camera_right: [1.0, 0.0, 0.0, 0.0],
         camera_up: [0.0, 1.0, 0.0, 0.0],
         camera_forward: [0.0, 0.0, 1.0, 0.0],
+        outline_color: [0.0, 0.0, 0.0, 1.0],
     };
     let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("offscreen-uniform-buffer"),
@@ -292,8 +298,28 @@ pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
         source: wgpu::ShaderSource::Wgsl(lit(CIRCLES_SHADER).into()),
     });
     let circles_pipeline = pipeline_set("offscreen-circles-pipeline", |label, depth_write| {
-        create_circles_pipeline(device, &layout, &circles_shader, label, depth_write)
+        create_circles_pipeline(
+            device,
+            &layout,
+            &circles_shader,
+            label,
+            depth_write,
+            "fs_main",
+        )
     });
+    let circles_outlined_pipeline = pipeline_set(
+        "offscreen-circles-outlined-pipeline",
+        |label, depth_write| {
+            create_circles_pipeline(
+                device,
+                &layout,
+                &circles_shader,
+                label,
+                depth_write,
+                "fs_outlined",
+            )
+        },
+    );
     let circles_quad_vertices = [
         CircleQuadVertex { corner: [-1.0, -1.0] },
         CircleQuadVertex { corner: [1.0, -1.0] },
@@ -343,6 +369,7 @@ pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
         bond_line_pipeline,
         atom_cross_pipeline,
         circles_pipeline,
+        circles_outlined_pipeline,
         bond_pipeline,
         uniform_buffer,
         uniform_bind_group,
@@ -577,12 +604,15 @@ fn create_line_pipeline(
     })
 }
 
+/// The sphere impostor pipeline, with `fragment_entry` choosing between the
+/// plain (`fs_main`) and outlined (`fs_outlined`) shading.
 fn create_circles_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     label: &str,
     depth_write: bool,
+    fragment_entry: &str,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -626,7 +656,7 @@ fn create_circles_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fragment_entry),
             targets: &[Some(wgpu::ColorTargetState {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -759,6 +789,7 @@ struct Uniforms {
     camera_right: vec4<f32>,
     camera_up: vec4<f32>,
     camera_forward: vec4<f32>,
+    outline_color: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -815,6 +846,7 @@ struct Uniforms {
     camera_right: vec4<f32>,
     camera_up: vec4<f32>,
     camera_forward: vec4<f32>,
+    outline_color: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -862,6 +894,7 @@ struct Uniforms {
     camera_right: vec4<f32>,
     camera_up: vec4<f32>,
     camera_forward: vec4<f32>,
+    outline_color: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -940,10 +973,12 @@ struct Uniforms {
     view_proj: mat4x4<f32>,
     viewport: vec2<f32>,
     focal: f32,
-    _pad: f32,
+    // Rim width in pixels for fs_outlined (padding to every other shader).
+    outline_px: f32,
     camera_right: vec4<f32>,
     camera_up: vec4<f32>,
     camera_forward: vec4<f32>,
+    outline_color: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -968,6 +1003,9 @@ struct VSOut {
     @location(1) radius: f32,
     @location(2) color: vec4<f32>,
     @location(3) local: vec2<f32>,
+
+    // The sphere's on-screen radius in pixels, for fs_outlined's rim width.
+    @location(4) radius_px: f32,
 };
 
 struct FSOut {
@@ -1028,20 +1066,60 @@ fn vs_main(
     // DO NOT apply aspect correction here
     out.local = corner;
 
+    // ndc_radius is in NDC y units, which span viewport.y pixels over 2.
+    out.radius_px = ndc_radius * uniforms.viewport.y * 0.5;
+
     return out;
 }
 
 @fragment
 fn fs_main(in: VSOut) -> FSOut {
-    var out: FSOut;
-
-    let xy = in.local;
-
-    let r2 = dot(xy, xy);
+    let r2 = dot(in.local, in.local);
 
     if (r2 > 1.0) {
         discard;
     }
+
+    return shade_sphere(in, r2);
+}
+
+// fs_main plus a rim of uniforms.outline_px pixels along the silhouette.
+// Depth still comes from the sphere surface, so a nearer sphere's rim covers
+// a farther sphere and a farther sphere's rim is hidden behind a nearer one.
+@fragment
+fn fs_outlined(in: VSOut) -> FSOut {
+    let r2 = dot(in.local, in.local);
+
+    if (r2 > 1.0) {
+        discard;
+    }
+
+    var out = shade_sphere(in, r2);
+
+    let radius_px = max(in.radius_px, 0.0001);
+    // One pixel, and the rim, in unit-circle units. The rim is capped at half
+    // the radius so a sphere a few pixels across keeps some of its colour.
+    let px = 1.0 / radius_px;
+    let band = min(max(uniforms.outline_px, 0.0) * px, 0.5);
+    let edge = 1.0 - band;
+    // Blend across about one pixel for an antialiased inner edge.
+    let t = smoothstep(edge - 0.5 * px, edge + 0.5 * px, sqrt(r2));
+    let rim = select(0.0, t, uniforms.outline_px > 0.0);
+
+    out.color = vec4<f32>(
+        mix(out.color.rgb, uniforms.outline_color.rgb, rim),
+        out.color.a,
+    );
+
+    return out;
+}
+
+// Lit colour and surface depth of the impostor fragment at in.local, whose
+// squared distance from the centre is r2 (<= 1).
+fn shade_sphere(in: VSOut, r2: f32) -> FSOut {
+    var out: FSOut;
+
+    let xy = in.local;
 
     let z = sqrt(1.0 - r2);
 
@@ -1088,6 +1166,7 @@ struct Uniforms {
     camera_right: vec4<f32>,
     camera_up: vec4<f32>,
     camera_forward: vec4<f32>,
+    outline_color: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -1157,7 +1236,18 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 mod shader_tests {
     use super::*;
 
-    fn validate(name: &str, src: &str) {
+    /// Every shader module exactly as `create_gpu_resources` compiles it.
+    fn all_shaders() -> [(&'static str, String); 5] {
+        [
+            ("MESH_SHADER", lit(MESH_SHADER)),
+            ("WIRE_SHADER", WIRE_SHADER.to_string()),
+            ("LINE_SHADER", LINE_SHADER.to_string()),
+            ("CIRCLES_SHADER", lit(CIRCLES_SHADER)),
+            ("BOND_SHADER", lit(BOND_SHADER)),
+        ]
+    }
+
+    fn validate(name: &str, src: &str) -> naga::Module {
         let module = naga::front::wgsl::parse_str(src)
             .unwrap_or_else(|e| panic!("{name} failed to parse:\n{}", e.emit_to_string(src)));
         let mut validator = naga::valid::Validator::new(
@@ -1167,14 +1257,74 @@ mod shader_tests {
         validator
             .validate(&module)
             .unwrap_or_else(|e| panic!("{name} failed validation: {e:?}"));
+        module
     }
 
     #[test]
     fn all_wgsl_shaders_compile() {
-        validate("MESH_SHADER", &lit(MESH_SHADER));
-        validate("WIRE_SHADER", WIRE_SHADER);
-        validate("LINE_SHADER", LINE_SHADER);
-        validate("CIRCLES_SHADER", &lit(CIRCLES_SHADER));
-        validate("BOND_SHADER", &lit(BOND_SHADER));
+        for (name, src) in all_shaders() {
+            validate(name, &src);
+        }
+    }
+
+    /// Both circles pipelines name a fragment entry point; a typo there is a
+    /// pipeline-creation panic at runtime, which no CPU test would reach.
+    #[test]
+    fn circles_shader_has_plain_and_outlined_fragment_entry_points() {
+        let module = validate("CIRCLES_SHADER", &lit(CIRCLES_SHADER));
+        let fragment_entries: Vec<&str> = module
+            .entry_points
+            .iter()
+            .filter(|ep| ep.stage == naga::ShaderStage::Fragment)
+            .map(|ep| ep.name.as_str())
+            .collect();
+        assert!(
+            fragment_entries.contains(&"fs_main"),
+            "{fragment_entries:?}"
+        );
+        assert!(
+            fragment_entries.contains(&"fs_outlined"),
+            "{fragment_entries:?}"
+        );
+    }
+
+    /// Every shader binds the same uniform buffer at group 0, so every WGSL
+    /// `Uniforms` must have the Rust struct's size, and the outline colour must
+    /// sit where the Rust struct puts it.
+    #[test]
+    fn every_wgsl_uniforms_struct_matches_the_rust_layout() {
+        let rust_size = std::mem::size_of::<Uniforms>() as u32;
+        let rust_color_offset = std::mem::offset_of!(Uniforms, outline_color) as u32;
+
+        for (name, src) in all_shaders() {
+            let module = validate(name, &src);
+            let mut layouter = naga::proc::Layouter::default();
+            layouter
+                .update(module.to_ctx())
+                .unwrap_or_else(|e| panic!("{name}: layout failed: {e:?}"));
+
+            let (handle, ty) = module
+                .types
+                .iter()
+                .find(|(_, ty)| ty.name.as_deref() == Some("Uniforms"))
+                .unwrap_or_else(|| panic!("{name} declares no Uniforms struct"));
+            assert_eq!(layouter[handle].size, rust_size, "{name}: Uniforms size");
+
+            let naga::TypeInner::Struct { members, .. } = &ty.inner else {
+                panic!("{name}: Uniforms is not a struct");
+            };
+            let color = members
+                .iter()
+                .find(|m| m.name.as_deref() == Some("outline_color"))
+                .unwrap_or_else(|| panic!("{name}: Uniforms has no outline_color"));
+            assert_eq!(
+                color.offset, rust_color_offset,
+                "{name}: outline_color offset"
+            );
+        }
+
+        // The rim width is read through the former padding slot by name only
+        // in CIRCLES_SHADER.
+        assert!(CIRCLES_SHADER.contains("outline_px: f32"));
     }
 }

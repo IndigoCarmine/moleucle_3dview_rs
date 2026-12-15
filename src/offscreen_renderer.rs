@@ -200,10 +200,79 @@ struct Uniforms {
     view_proj: [f32; 16],
     viewport: [f32; 2],
     focal: f32,
-    _pad: f32,
+    /// Sphere outline width in pixels of the colour target. Read only by
+    /// `CIRCLES_SHADER`'s `fs_outlined`; every other shader declares this slot
+    /// as padding.
+    outline_px: f32,
     camera_right: [f32; 4],
     camera_up: [f32; 4],
     camera_forward: [f32; 4],
+    /// Sphere outline colour (`rgb`, `a` unused). Read only by `fs_outlined`.
+    outline_color: [f32; 4],
+}
+
+/// A dark rim drawn along the silhouette of every atom sphere in
+/// [`RenderStyle::Circles`], for the classic "space-filling with outlines"
+/// look. Set it with [`OffscreenRenderer::set_sphere_outline`].
+///
+/// The rim is part of each sphere's own impostor, so where a nearer sphere
+/// overlaps a farther one its rim is drawn over the farther sphere. Only the
+/// silhouette is outlined: the curve where two interpenetrating spheres meet
+/// is not.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SphereOutline {
+    /// Rim width in pixels of the render target. It stays the same on screen
+    /// however far the camera zooms, but a sphere only a few pixels across is
+    /// never more than half rim, so distant atoms do not turn solid.
+    ///
+    /// The interactive view renders at egui points, so this is in points
+    /// there. [`crate::InteractiveMoleculeViewport::render_image`] scales it by
+    /// the export's magnification over the on-screen view (supersampling
+    /// included), so an export shows the same rim as the screen.
+    ///
+    /// `0.0`, negative or non-finite widths draw no outline.
+    pub width_px: f32,
+    /// Straight RGB rim colour, `0.0..=1.0`. The sphere's own alpha is kept.
+    pub color: [f32; 3],
+}
+
+impl Default for SphereOutline {
+    /// A 1.5 px black rim.
+    fn default() -> Self {
+        Self {
+            width_px: 1.5,
+            color: [0.0, 0.0, 0.0],
+        }
+    }
+}
+
+impl SphereOutline {
+    /// Whether this outline draws anything at all.
+    fn is_visible(&self) -> bool {
+        self.width_px.is_finite() && self.width_px > 0.0
+    }
+}
+
+/// The outline to apply to the main molecule draw, or `None` when the plain
+/// impostor pipeline should be used.
+///
+/// Only [`RenderStyle::Circles`] is outlined. The large-molecule fallback that
+/// draws `BallOnly`/`BallStick` through the same impostor pipeline is left
+/// plain: those styles have no outline when drawn as meshes, and the look
+/// should not change just because the molecule crossed the mesh budget.
+fn active_sphere_outline(
+    outline: Option<SphereOutline>,
+    render_style: RenderStyle,
+) -> Option<SphereOutline> {
+    outline.filter(|o| o.is_visible() && render_style == RenderStyle::Circles)
+}
+
+/// The `(outline_px, outline_color)` uniform pair for `outline`.
+fn outline_uniforms(outline: Option<SphereOutline>) -> (f32, [f32; 4]) {
+    match outline {
+        Some(o) => (o.width_px, [o.color[0], o.color[1], o.color[2], 1.0]),
+        None => (0.0, [0.0, 0.0, 0.0, 1.0]),
+    }
 }
 
 /// Identifies the geometry currently uploaded to the GPU, so an unchanged frame
@@ -268,6 +337,8 @@ pub struct OffscreenRenderer {
     /// instances and kept only to size the cross pass. Retained so a trajectory
     /// frame refills it instead of allocating.
     scratch_bonded_atoms: Vec<bool>,
+    /// Silhouette rim for `Circles` atoms; `None` draws them as before.
+    sphere_outline: Option<SphereOutline>,
 }
 
 /// One [`AdditionalRender`]'s retained CPU scratch and GPU buffers.
@@ -360,6 +431,7 @@ impl OffscreenRenderer {
             scratch_bond_line_instances: Vec::new(),
             scratch_atom_cross_instances: Vec::new(),
             scratch_bonded_atoms: Vec::new(),
+            sphere_outline: None,
         }
     }
 
@@ -414,6 +486,22 @@ impl OffscreenRenderer {
     pub fn set_is_low_mode(&mut self, low: bool) {
         self.preference.set_is_low_mode(low);
         self.geometry_cache_key = None;
+    }
+
+    /// The silhouette rim drawn on [`RenderStyle::Circles`] atoms, if any.
+    pub fn sphere_outline(&self) -> Option<SphereOutline> {
+        self.sphere_outline
+    }
+
+    /// Draw a rim along the silhouette of every atom sphere in
+    /// [`RenderStyle::Circles`], or pass `None` (the default) for plain
+    /// spheres. Other styles, and sphere overlays from additional renders, are
+    /// never outlined.
+    ///
+    /// Only a uniform and the pipeline choice change, so this is cheap to
+    /// toggle every frame and does not rebuild any geometry.
+    pub fn set_sphere_outline(&mut self, outline: Option<SphereOutline>) {
+        self.sphere_outline = outline;
     }
 
     pub fn preference(&self) -> OffscreenRendererPreference {
@@ -618,6 +706,7 @@ impl OffscreenRenderer {
         let mesh_overflow = matches!(render_style, RenderStyle::BallStick | RenderStyle::BallOnly)
             && frame.visible_atom_count() > MAX_MESH_ATOMS;
         let use_impostors = matches!(render_style, RenderStyle::Circles) || mesh_overflow;
+        let sphere_outline = active_sphere_outline(self.sphere_outline, render_style);
         // Wireframe has its own instanced pipelines and never goes through the
         // baked-vertex styles.
         let use_lines = matches!(render_style, RenderStyle::Wireframe);
@@ -872,11 +961,13 @@ impl OffscreenRenderer {
         }
 
         let focal = 1.0 / (frame.fov_y * 0.5).tan();
+        let (outline_px, outline_color) = outline_uniforms(sphere_outline);
         let uniforms = Uniforms {
             view_proj: frame.view_proj,
             viewport: [self.width as f32, self.height as f32],
             focal,
-            _pad: 0.0,
+            outline_px,
+            outline_color,
             camera_right: [
                 frame.camera_right.x,
                 frame.camera_right.y,
@@ -1013,7 +1104,15 @@ impl OffscreenRenderer {
                     let depth_write = !molecule_translucent;
 
                     if use_impostors {
-                        pass.set_pipeline(gpu.circles_pipeline.get(depth_write));
+                        // Only the molecule's own atoms take the outlined
+                        // variant; overlay sphere impostors below always use the
+                        // plain one.
+                        let circles = if sphere_outline.is_some() {
+                            &gpu.circles_outlined_pipeline
+                        } else {
+                            &gpu.circles_pipeline
+                        };
+                        pass.set_pipeline(circles.get(depth_write));
                         if let Some(instance_buffer) = &gpu.circles_instance_buffer {
                             pass.set_vertex_buffer(0, gpu.circles_quad_buffer.slice(..));
                             pass.set_vertex_buffer(1, instance_buffer.slice(..));
@@ -1938,6 +2037,96 @@ mod tests {
             ],
             vec![crate::molecule::Bond::new(0, 1, 1)],
         )
+    }
+
+    #[test]
+    fn sphere_outline_is_off_by_default_and_settable() {
+        let mut renderer = OffscreenRenderer::new();
+        assert_eq!(renderer.sphere_outline(), None);
+
+        let outline = SphereOutline {
+            width_px: 2.5,
+            color: [0.2, 0.1, 0.0],
+        };
+        renderer.set_sphere_outline(Some(outline));
+        assert_eq!(renderer.sphere_outline(), Some(outline));
+
+        renderer.set_sphere_outline(None);
+        assert_eq!(renderer.sphere_outline(), None);
+    }
+
+    #[test]
+    fn sphere_outline_does_not_invalidate_the_geometry_cache() {
+        let mut renderer = OffscreenRenderer::new();
+        let key = GeometryCacheKey {
+            geometry_revision: 7,
+            render_style: RenderStyle::Circles,
+            mesh_resolution: 16,
+        };
+        renderer.geometry_cache_key = Some(key);
+        renderer.set_sphere_outline(Some(SphereOutline::default()));
+        assert_eq!(renderer.geometry_cache_key, Some(key));
+    }
+
+    #[test]
+    fn only_circles_with_a_visible_width_are_outlined() {
+        let outline = SphereOutline::default();
+        assert_eq!(
+            active_sphere_outline(Some(outline), RenderStyle::Circles),
+            Some(outline)
+        );
+        assert_eq!(active_sphere_outline(None, RenderStyle::Circles), None);
+
+        // The impostor fallback for oversized mesh styles stays plain, and the
+        // mesh and line styles have no impostors to outline.
+        for style in [
+            RenderStyle::BallOnly,
+            RenderStyle::BallStick,
+            RenderStyle::Wireframe,
+        ] {
+            assert_eq!(
+                active_sphere_outline(Some(outline), style),
+                None,
+                "{style:?}"
+            );
+        }
+
+        for width_px in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let invisible = SphereOutline {
+                width_px,
+                ..outline
+            };
+            assert_eq!(
+                active_sphere_outline(Some(invisible), RenderStyle::Circles),
+                None,
+                "width {width_px}"
+            );
+        }
+    }
+
+    #[test]
+    fn outline_uniforms_carry_width_and_opaque_color() {
+        assert_eq!(outline_uniforms(None), (0.0, [0.0, 0.0, 0.0, 1.0]));
+        let outline = SphereOutline {
+            width_px: 3.0,
+            color: [0.25, 0.5, 0.75],
+        };
+        assert_eq!(
+            outline_uniforms(Some(outline)),
+            (3.0, [0.25, 0.5, 0.75, 1.0])
+        );
+    }
+
+    /// `outline_px` took over the old padding slot, so the fields before it
+    /// keep their offsets, and the new colour is a 16-byte aligned tail.
+    #[test]
+    fn uniforms_layout_keeps_existing_offsets() {
+        assert_eq!(std::mem::offset_of!(Uniforms, focal), 72);
+        assert_eq!(std::mem::offset_of!(Uniforms, outline_px), 76);
+        assert_eq!(std::mem::offset_of!(Uniforms, camera_right), 80);
+        assert_eq!(std::mem::offset_of!(Uniforms, camera_forward), 112);
+        assert_eq!(std::mem::offset_of!(Uniforms, outline_color), 128);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 144);
     }
 
     #[test]
