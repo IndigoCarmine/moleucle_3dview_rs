@@ -4,7 +4,7 @@ use crate::overlays::{SelectedAtomRender, SelectedAtomRenderState};
 use crate::render_state::{new_shared_states, set_state_by_type, SharedRenderStates};
 use crate::{
     camera, offscreen_renderer::LodSettings, Camera, Molecule, MoleculeViewer, OffscreenRenderer,
-    RenderStyle, SphereOutline,
+    Outline, RenderStyle,
 };
 use eframe::egui::{self, PointerButton, Sense};
 use lin_alg::f32::{Mat4, Vec3};
@@ -107,11 +107,12 @@ fn region_crop_matrix(region: [f32; 4]) -> Mat4 {
     ])
 }
 
-/// How much larger a sphere is, in render-target pixels, in an export rendered
-/// `render_h` pixels tall than in the on-screen view `screen_h` pixels tall —
-/// the factor a pixel-width sphere outline has to grow by to look the same.
+/// How much larger the molecule is, in render-target pixels, in an export
+/// rendered `render_h` pixels tall than in the on-screen view `screen_h` pixels
+/// tall — the factor a pixel-width [`Outline`] (the `Circles` rim and the mesh
+/// styles' hull alike) has to grow by to look the same.
 ///
-/// Sphere sizes scale with the projection's y axis, which the export shares
+/// On-screen sizes scale with the projection's y axis, which the export shares
 /// with the screen except for the crop to `region`: framing `region` magnifies
 /// by `1 / (y1 - y0)` on top of the size change. With no on-screen view yet
 /// (`screen_h == 0`) only the supersampling `factor` is compensated, so the
@@ -426,19 +427,22 @@ impl InteractiveMoleculeViewport {
         self.offscreen.set_render_style(render_style);
     }
 
-    /// The silhouette rim drawn on [`RenderStyle::Circles`] atoms, if any.
-    pub fn sphere_outline(&self) -> Option<SphereOutline> {
-        self.offscreen.sphere_outline()
+    /// The silhouette outline drawn around the molecule's atoms and bonds, if
+    /// any.
+    pub fn outline(&self) -> Option<Outline> {
+        self.offscreen.outline()
     }
 
-    /// Draw a rim along the silhouette of every atom sphere in
-    /// [`RenderStyle::Circles`], or `None` (the default) for plain spheres. See
-    /// [`OffscreenRenderer::set_sphere_outline`].
+    /// Draw a line along the silhouettes of the molecule's atoms and bonds in
+    /// [`RenderStyle::Circles`], [`RenderStyle::BallStick`] and
+    /// [`RenderStyle::BallOnly`] (ignored in [`RenderStyle::Wireframe`]), or
+    /// `None` (the default) for none. Overlays are never outlined. See
+    /// [`Outline`] and [`OffscreenRenderer::set_outline`].
     ///
     /// The interactive view renders at egui points, so `width_px` is in points
     /// on screen; [`Self::render_image`] rescales it to match.
-    pub fn set_sphere_outline(&mut self, outline: Option<SphereOutline>) {
-        self.offscreen.set_sphere_outline(outline);
+    pub fn set_outline(&mut self, outline: Option<Outline>) {
+        self.offscreen.set_outline(outline);
     }
 
     /// Current whole-molecule opacity (`0.0..=1.0`).
@@ -521,12 +525,12 @@ impl InteractiveMoleculeViewport {
         let previous_mesh = self.offscreen.mesh_resolution();
         // The outline width is in render-target pixels, and the export target
         // is magnified over the on-screen one (larger size, supersampling, a
-        // cropped region). Scale the rim by the same factor so the export shows
-        // the rim the user saw instead of a hairline.
-        let previous_outline = self.offscreen.sphere_outline();
+        // cropped region). Scale the line by the same factor so the export
+        // shows the outline the user saw instead of a hairline.
+        let previous_outline = self.offscreen.outline();
         if let Some(outline) = previous_outline {
             let scale = export_outline_scale(render_h, factor, previous_size.1, request.region);
-            self.offscreen.set_sphere_outline(Some(SphereOutline {
+            self.offscreen.set_outline(Some(Outline {
                 width_px: outline.width_px * scale,
                 ..outline
             }));
@@ -590,7 +594,7 @@ impl InteractiveMoleculeViewport {
             self.offscreen.set_mesh_resolution(previous_mesh);
             self.offscreen.set_lod_locked(false);
         }
-        self.offscreen.set_sphere_outline(previous_outline);
+        self.offscreen.set_outline(previous_outline);
         if previous_size.0 > 0 && previous_size.1 > 0 {
             let _ = self
                 .offscreen
@@ -820,19 +824,19 @@ mod tests {
     }
 
     #[test]
-    fn viewport_has_no_sphere_outline_by_default_and_forwards_it() {
+    fn viewport_has_no_outline_by_default_and_forwards_it() {
         let mut viewport = InteractiveMoleculeViewport::new();
-        assert_eq!(viewport.sphere_outline(), None);
+        assert_eq!(viewport.outline(), None);
 
-        let outline = SphereOutline {
+        let outline = Outline {
             width_px: 2.0,
             color: [0.1, 0.2, 0.3],
         };
-        viewport.set_sphere_outline(Some(outline));
-        assert_eq!(viewport.sphere_outline(), Some(outline));
+        viewport.set_outline(Some(outline));
+        assert_eq!(viewport.outline(), Some(outline));
 
-        viewport.set_sphere_outline(None);
-        assert_eq!(viewport.sphere_outline(), None);
+        viewport.set_outline(None);
+        assert_eq!(viewport.outline(), None);
     }
 
     /// Push a clip-space point through a crop matrix and return its NDC.

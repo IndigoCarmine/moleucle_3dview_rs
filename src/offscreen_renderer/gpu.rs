@@ -82,6 +82,14 @@ pub(super) struct GpuResources {
     /// atoms while a sphere outline is set. Never used for overlays.
     pub(super) circles_outlined_pipeline: PipelineSet,
     pub(super) bond_pipeline: PipelineSet,
+    /// Inverted-hull outline of the molecule's baked `BallStick`/`BallOnly`
+    /// mesh: `MESH_SHADER`'s `vs_outline`/`fs_outline` over the same vertex
+    /// buffer, front faces culled. Opaque only, so there is no
+    /// `no_depth_write` variant.
+    pub(super) mesh_outline_pipeline: wgpu::RenderPipeline,
+    /// Inverted-hull outline of the instanced bonds of the large-molecule
+    /// `BallStick` fallback: `BOND_SHADER`'s `vs_outline`/`fs_outline`.
+    pub(super) bond_outline_pipeline: wgpu::RenderPipeline,
     pub(super) uniform_buffer: wgpu::Buffer,
     pub(super) uniform_bind_group: wgpu::BindGroup,
     /// Per-periodic-image translations, one aligned slot each, read through a
@@ -237,7 +245,7 @@ pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
 
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("offscreen-shader"),
-        source: wgpu::ShaderSource::Wgsl(lit(MESH_SHADER).into()),
+        source: wgpu::ShaderSource::Wgsl(mesh_shader_source().into()),
     });
 
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -247,12 +255,20 @@ pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
     });
 
     let pipeline = pipeline_set("offscreen-pipeline", |label, depth_write| {
-        create_triangle_pipeline(device, &layout, &shader, label, depth_write)
+        create_triangle_pipeline(device, &layout, &shader, label, depth_write, MESH_SURFACE)
     });
     let additional_pipeline =
         pipeline_set("offscreen-additional-pipeline", |label, depth_write| {
-            create_triangle_pipeline(device, &layout, &shader, label, depth_write)
+            create_triangle_pipeline(device, &layout, &shader, label, depth_write, MESH_SURFACE)
         });
+    let mesh_outline_pipeline = create_triangle_pipeline(
+        device,
+        &layout,
+        &shader,
+        "offscreen-mesh-outline-pipeline",
+        true,
+        MESH_OUTLINE_HULL,
+    );
 
     let wire_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("offscreen-wire-shader"),
@@ -336,11 +352,26 @@ pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
 
     let bond_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("offscreen-bond-shader"),
-        source: wgpu::ShaderSource::Wgsl(lit(BOND_SHADER).into()),
+        source: wgpu::ShaderSource::Wgsl(bond_shader_source().into()),
     });
     let bond_pipeline = pipeline_set("offscreen-bond-pipeline", |label, depth_write| {
-        create_bond_pipeline(device, &layout, &bond_shader, label, depth_write)
+        create_bond_pipeline(
+            device,
+            &layout,
+            &bond_shader,
+            label,
+            depth_write,
+            BOND_SURFACE,
+        )
     });
+    let bond_outline_pipeline = create_bond_pipeline(
+        device,
+        &layout,
+        &bond_shader,
+        "offscreen-bond-outline-pipeline",
+        true,
+        BOND_OUTLINE_HULL,
+    );
     // Expand the indexed unit cylinder into a non-indexed triangle list, the
     // shared geometry every bond instance is drawn with.
     let cylinder = RenderMesh::new_cylinder_open_ended(1.0, 1.0, DEFAULT_BOND_CYLINDER_SIDES);
@@ -371,6 +402,8 @@ pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
         circles_pipeline,
         circles_outlined_pipeline,
         bond_pipeline,
+        mesh_outline_pipeline,
+        bond_outline_pipeline,
         uniform_buffer,
         uniform_bind_group,
         image_buffer,
@@ -397,19 +430,68 @@ pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
     }
 }
 
+/// Entry points and face culling of one pipeline over a given geometry layout.
+///
+/// The surface and the outline hull of the same geometry differ only in
+/// these: the hull runs `vs_outline`/`fs_outline` and culls the faces the
+/// surface keeps, so only the back faces are pushed out around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DrawVariant {
+    pub(super) vertex_entry: &'static str,
+    pub(super) fragment_entry: &'static str,
+    pub(super) cull_mode: Option<wgpu::Face>,
+}
+
+/// The lit `BallStick`/`BallOnly` mesh (and every mesh overlay): front faces.
+pub(super) const MESH_SURFACE: DrawVariant = DrawVariant {
+    vertex_entry: "vs_main",
+    fragment_entry: "fs_main",
+    cull_mode: Some(wgpu::Face::Back),
+};
+
+/// The mesh's inverted-hull outline: the faces [`MESH_SURFACE`] culls.
+pub(super) const MESH_OUTLINE_HULL: DrawVariant = DrawVariant {
+    vertex_entry: "vs_outline",
+    fragment_entry: "fs_outline",
+    cull_mode: Some(wgpu::Face::Front),
+};
+
+/// The instanced bond cylinders of the `BallStick` fallback. Not culled, so
+/// they stay visible from inside the open tube.
+pub(super) const BOND_SURFACE: DrawVariant = DrawVariant {
+    vertex_entry: "vs_main",
+    fragment_entry: "fs_main",
+    cull_mode: None,
+};
+
+/// The instanced bonds' inverted-hull outline.
+///
+/// `BOND_SHADER` places the unit cylinder with the basis
+/// `(right, axis, forward)`, `forward = cross(axis, right)`, whose determinant
+/// is -1: a mirror. The same index order that faces outward through
+/// [`MESH_SURFACE`]'s rotation-only transform therefore faces *inward* here,
+/// so the back faces (those facing away from the camera) are the ones wgpu
+/// calls front-facing, and the hull culls `Back`.
+pub(super) const BOND_OUTLINE_HULL: DrawVariant = DrawVariant {
+    vertex_entry: "vs_outline",
+    fragment_entry: "fs_outline",
+    cull_mode: Some(wgpu::Face::Back),
+};
+
 fn create_triangle_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     label: &str,
     depth_write: bool,
+    variant: DrawVariant,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(variant.vertex_entry),
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<Vertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
@@ -435,7 +517,7 @@ fn create_triangle_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(variant.fragment_entry),
             targets: &[Some(wgpu::ColorTargetState {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -446,7 +528,7 @@ fn create_triangle_pipeline(
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
             front_face: wgpu::FrontFace::Ccw,
-            cull_mode: Some(wgpu::Face::Back),
+            cull_mode: variant.cull_mode,
             ..Default::default()
         },
         depth_stencil: Some(depth_stencil_state(depth_write)),
@@ -683,13 +765,14 @@ fn create_bond_pipeline(
     shader: &wgpu::ShaderModule,
     label: &str,
     depth_write: bool,
+    variant: DrawVariant,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(variant.vertex_entry),
             buffers: &[
                 // Per-vertex unit cylinder geometry.
                 Some(wgpu::VertexBufferLayout {
@@ -745,7 +828,7 @@ fn create_bond_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(variant.fragment_entry),
             targets: &[Some(wgpu::ColorTargetState {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -756,8 +839,8 @@ fn create_bond_pipeline(
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
             front_face: wgpu::FrontFace::Ccw,
-            // Cylinder is open-ended; don't cull so it's visible from inside too.
-            cull_mode: None,
+            // See BOND_SURFACE / BOND_OUTLINE_HULL.
+            cull_mode: variant.cull_mode,
             ..Default::default()
         },
         depth_stencil: Some(depth_stencil_state(depth_write)),
@@ -774,6 +857,50 @@ fn lit(shader: &str) -> String {
 {}", crate::lighting::wgsl())
 }
 
+/// WGSL shared by the inverted-hull outline entry points of [`MESH_SHADER`]
+/// and [`BOND_SHADER`], appended to both. Expects their `uniforms`.
+const OUTLINE_HULL_WGSL: &str = r#"
+// Push a hull vertex out of the silhouette by uniforms.outline_px pixels.
+//
+// clip is the vertex's clip-space position and clip_normal its normal through
+// the same matrix (w = 0). The vertex moves along the normal's on-screen
+// direction: the derivative of its NDC position as it slides along the
+// normal, d(xy / w) = (n.xy * w - xy * n.w) / w^2, whose direction does not
+// need the positive 1 / w^2. Measured in pixels, so the width is the same in
+// every direction whatever the aspect ratio, and multiplied back by w, so it
+// survives the perspective divide unchanged at any depth or zoom. Depth is
+// left alone: the hull keeps the depth of the back faces it came from, behind
+// the object's own front surface, so it only shows outside the silhouette.
+fn extrude_outline(clip: vec4<f32>, clip_normal: vec4<f32>) -> vec4<f32> {
+    let half_viewport = uniforms.viewport * 0.5;
+    let dir_px = (clip_normal.xy * clip.w - clip.xy * clip_normal.w) * half_viewport;
+    let len = length(dir_px);
+    // A normal pointing straight along the view ray has no on-screen
+    // direction (such a vertex is deep inside the silhouette anyway), and a
+    // vertex behind the camera is clipped: leave both where they are.
+    if (len <= 0.0 || clip.w <= 0.0) {
+        return clip;
+    }
+    let offset_ndc = dir_px / len * uniforms.outline_px / half_viewport;
+    return vec4<f32>(clip.xy + offset_ndc * clip.w, clip.z, clip.w);
+}
+
+@fragment
+fn fs_outline() -> @location(0) vec4<f32> {
+    return vec4<f32>(uniforms.outline_color.rgb, 1.0);
+}
+"#;
+
+/// [`MESH_SHADER`], lit, with the outline hull helpers it calls.
+fn mesh_shader_source() -> String {
+    format!("{}{OUTLINE_HULL_WGSL}", lit(MESH_SHADER))
+}
+
+/// [`BOND_SHADER`], lit, with the outline hull helpers it calls.
+fn bond_shader_source() -> String {
+    format!("{}{OUTLINE_HULL_WGSL}", lit(BOND_SHADER))
+}
+
 const MESH_SHADER: &str = r#"
 struct VSOut {
     @builtin(position) position: vec4<f32>,
@@ -785,7 +912,7 @@ struct Uniforms {
     view_proj: mat4x4<f32>,
     viewport: vec2<f32>,
     focal: f32,
-    _pad: f32,
+    outline_px: f32,
     camera_right: vec4<f32>,
     camera_up: vec4<f32>,
     camera_forward: vec4<f32>,
@@ -829,6 +956,18 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     // view among them.
     let lit = light_shade(in.color.rgb, light_view_normal(in.normal));
     return vec4<f32>(lit, in.color.a);
+}
+
+// Inverted-hull outline: the same vertices, drawn with the faces vs_main's
+// pipeline culls and pushed out of the silhouette (see OUTLINE_HULL_WGSL).
+@vertex
+fn vs_outline(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+) -> @builtin(position) vec4<f32> {
+    let clip = uniforms.view_proj * vec4<f32>(position + image.translation, 1.0);
+    let clip_normal = uniforms.view_proj * vec4<f32>(normal, 0.0);
+    return extrude_outline(clip, clip_normal);
 }
 "#;
 
@@ -1162,7 +1301,7 @@ struct Uniforms {
     view_proj: mat4x4<f32>,
     viewport: vec2<f32>,
     focal: f32,
-    _pad: f32,
+    outline_px: f32,
     camera_right: vec4<f32>,
     camera_up: vec4<f32>,
     camera_forward: vec4<f32>,
@@ -1230,6 +1369,38 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     let lit = light_shade(in.color.rgb, light_view_normal(in.normal));
     return vec4<f32>(lit, in.color.a);
 }
+
+// Inverted-hull outline of the same instances: vs_main's placement, pushed
+// out of the silhouette (see OUTLINE_HULL_WGSL). Kept as its own copy of the
+// placement rather than shared with vs_main so the plain bonds' code is
+// untouched.
+@vertex
+fn vs_outline(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) mid: vec3<f32>,
+    @location(3) radius: f32,
+    @location(4) axis: vec3<f32>,
+    @location(5) length: f32,
+) -> @builtin(position) vec4<f32> {
+    var up = vec3<f32>(0.0, 1.0, 0.0);
+    if (abs(axis.y) > 0.99) {
+        up = vec3<f32>(1.0, 0.0, 0.0);
+    }
+    let right = normalize(cross(up, axis));
+    let forward = cross(axis, right);
+
+    let world_pos =
+        mid
+        + right * (position.x * radius)
+        + axis * (position.y * length)
+        + forward * (position.z * radius);
+    let world_normal = right * normal.x + forward * normal.z;
+
+    let clip = uniforms.view_proj * vec4<f32>(world_pos + image.translation, 1.0);
+    let clip_normal = uniforms.view_proj * vec4<f32>(world_normal, 0.0);
+    return extrude_outline(clip, clip_normal);
+}
 "#;
 
 #[cfg(test)]
@@ -1239,11 +1410,11 @@ mod shader_tests {
     /// Every shader module exactly as `create_gpu_resources` compiles it.
     fn all_shaders() -> [(&'static str, String); 5] {
         [
-            ("MESH_SHADER", lit(MESH_SHADER)),
+            ("MESH_SHADER", mesh_shader_source()),
             ("WIRE_SHADER", WIRE_SHADER.to_string()),
             ("LINE_SHADER", LINE_SHADER.to_string()),
             ("CIRCLES_SHADER", lit(CIRCLES_SHADER)),
-            ("BOND_SHADER", lit(BOND_SHADER)),
+            ("BOND_SHADER", bond_shader_source()),
         ]
     }
 
@@ -1260,6 +1431,15 @@ mod shader_tests {
         module
     }
 
+    fn entry_points(module: &naga::Module, stage: naga::ShaderStage) -> Vec<&str> {
+        module
+            .entry_points
+            .iter()
+            .filter(|ep| ep.stage == stage)
+            .map(|ep| ep.name.as_str())
+            .collect()
+    }
+
     #[test]
     fn all_wgsl_shaders_compile() {
         for (name, src) in all_shaders() {
@@ -1272,12 +1452,7 @@ mod shader_tests {
     #[test]
     fn circles_shader_has_plain_and_outlined_fragment_entry_points() {
         let module = validate("CIRCLES_SHADER", &lit(CIRCLES_SHADER));
-        let fragment_entries: Vec<&str> = module
-            .entry_points
-            .iter()
-            .filter(|ep| ep.stage == naga::ShaderStage::Fragment)
-            .map(|ep| ep.name.as_str())
-            .collect();
+        let fragment_entries = entry_points(&module, naga::ShaderStage::Fragment);
         assert!(
             fragment_entries.contains(&"fs_main"),
             "{fragment_entries:?}"
@@ -1288,6 +1463,63 @@ mod shader_tests {
         );
     }
 
+    /// Every [`DrawVariant`] a mesh or bond pipeline is built with names entry
+    /// points its module really has, for the same reason.
+    #[test]
+    fn mesh_and_bond_draw_variants_name_existing_entry_points() {
+        let cases = [
+            ("MESH_SHADER", mesh_shader_source(), MESH_SURFACE),
+            ("MESH_SHADER", mesh_shader_source(), MESH_OUTLINE_HULL),
+            ("BOND_SHADER", bond_shader_source(), BOND_SURFACE),
+            ("BOND_SHADER", bond_shader_source(), BOND_OUTLINE_HULL),
+        ];
+        for (name, src, variant) in cases {
+            let module = validate(name, &src);
+            let vertex = entry_points(&module, naga::ShaderStage::Vertex);
+            let fragment = entry_points(&module, naga::ShaderStage::Fragment);
+            assert!(
+                vertex.contains(&variant.vertex_entry),
+                "{name}: {variant:?} vs {vertex:?}"
+            );
+            assert!(
+                fragment.contains(&variant.fragment_entry),
+                "{name}: {variant:?} vs {fragment:?}"
+            );
+        }
+    }
+
+    /// The plain pipelines keep the entry points and culling they always had,
+    /// and each hull draws the faces its surface does not.
+    #[test]
+    fn hull_variants_cull_the_faces_their_surface_keeps() {
+        assert_eq!(
+            (
+                MESH_SURFACE.vertex_entry,
+                MESH_SURFACE.fragment_entry,
+                MESH_SURFACE.cull_mode
+            ),
+            ("vs_main", "fs_main", Some(wgpu::Face::Back))
+        );
+        assert_eq!(
+            (
+                BOND_SURFACE.vertex_entry,
+                BOND_SURFACE.fragment_entry,
+                BOND_SURFACE.cull_mode
+            ),
+            ("vs_main", "fs_main", None)
+        );
+        assert_eq!(MESH_OUTLINE_HULL.cull_mode, Some(wgpu::Face::Front));
+        // The instanced cylinder is placed through a mirror, so its far side
+        // has the winding the baked mesh's near side has.
+        assert_eq!(BOND_OUTLINE_HULL.cull_mode, Some(wgpu::Face::Back));
+        for hull in [MESH_OUTLINE_HULL, BOND_OUTLINE_HULL] {
+            assert_eq!(
+                (hull.vertex_entry, hull.fragment_entry),
+                ("vs_outline", "fs_outline")
+            );
+        }
+    }
+
     /// Every shader binds the same uniform buffer at group 0, so every WGSL
     /// `Uniforms` must have the Rust struct's size, and the outline colour must
     /// sit where the Rust struct puts it.
@@ -1295,6 +1527,7 @@ mod shader_tests {
     fn every_wgsl_uniforms_struct_matches_the_rust_layout() {
         let rust_size = std::mem::size_of::<Uniforms>() as u32;
         let rust_color_offset = std::mem::offset_of!(Uniforms, outline_color) as u32;
+        let rust_width_offset = std::mem::offset_of!(Uniforms, outline_px) as u32;
 
         for (name, src) in all_shaders() {
             let module = validate(name, &src);
@@ -1321,10 +1554,17 @@ mod shader_tests {
                 color.offset, rust_color_offset,
                 "{name}: outline_color offset"
             );
-        }
 
-        // The rim width is read through the former padding slot by name only
-        // in CIRCLES_SHADER.
-        assert!(CIRCLES_SHADER.contains("outline_px: f32"));
+            // The shaders that draw an outline read its width by name, from
+            // the slot the Rust struct writes it to; the rest keep it as
+            // padding.
+            if matches!(name, "CIRCLES_SHADER" | "MESH_SHADER" | "BOND_SHADER") {
+                let width = members
+                    .iter()
+                    .find(|m| m.name.as_deref() == Some("outline_px"))
+                    .unwrap_or_else(|| panic!("{name}: Uniforms has no outline_px"));
+                assert_eq!(width.offset, rust_width_offset, "{name}: outline_px offset");
+            }
+        }
     }
 }

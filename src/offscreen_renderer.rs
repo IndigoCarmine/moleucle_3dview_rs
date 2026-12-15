@@ -200,44 +200,70 @@ struct Uniforms {
     view_proj: [f32; 16],
     viewport: [f32; 2],
     focal: f32,
-    /// Sphere outline width in pixels of the colour target. Read only by
-    /// `CIRCLES_SHADER`'s `fs_outlined`; every other shader declares this slot
-    /// as padding.
+    /// Outline width in pixels of the colour target. Read by `CIRCLES_SHADER`'s
+    /// `fs_outlined` and by the `vs_outline` hull entry points of
+    /// `MESH_SHADER` and `BOND_SHADER`; the other shaders declare this slot as
+    /// padding.
     outline_px: f32,
     camera_right: [f32; 4],
     camera_up: [f32; 4],
     camera_forward: [f32; 4],
-    /// Sphere outline colour (`rgb`, `a` unused). Read only by `fs_outlined`.
+    /// Outline colour (`rgb`, `a` unused). Read by the same entry points as
+    /// `outline_px`.
     outline_color: [f32; 4],
 }
 
-/// A dark rim drawn along the silhouette of every atom sphere in
-/// [`RenderStyle::Circles`], for the classic "space-filling with outlines"
-/// look. Set it with [`OffscreenRenderer::set_sphere_outline`].
+/// A dark line of constant on-screen width drawn along the silhouettes of the
+/// molecule's atoms (and bonds), for the classic outlined look. Set it with
+/// [`OffscreenRenderer::set_outline`].
 ///
-/// The rim is part of each sphere's own impostor, so where a nearer sphere
-/// overlaps a farther one its rim is drawn over the farther sphere. Only the
-/// silhouette is outlined: the curve where two interpenetrating spheres meet
-/// is not.
+/// How it is drawn depends on the [`RenderStyle`]:
+///
+/// - [`RenderStyle::Circles`]: a rim along the inside of every sphere
+///   impostor's silhouette. Where a nearer sphere overlaps a farther one its
+///   rim is drawn over the farther sphere. Works with a translucent molecule
+///   too (the sphere's alpha is kept).
+/// - [`RenderStyle::BallStick`] and [`RenderStyle::BallOnly`]: an *inverted
+///   hull*. The molecule's ball and stick meshes are drawn a second time with
+///   only their back faces, pushed outward along the normal by `width_px` in
+///   screen space and filled with `color`. Depth testing hides the hull
+///   everywhere except in a band just outside each silhouette, so the
+///   silhouette grows by `width_px`, and a ball in front of a stick or of
+///   another ball draws its outline over what is behind it. A stick running
+///   into a ball breaks the ball's outline there, and the stick's own outline
+///   stops at the ball, so a bond reads as one connected shape. Only drawn
+///   while the molecule is opaque (molecule opacity 1 and every per-atom alpha
+///   1), and not in `BallStick`'s low (line) mode.
+///   The large-molecule fallback that draws these styles as sphere impostors
+///   and instanced bonds is outlined the same way: impostor rims for the
+///   balls and an inverted hull for the bonds.
+/// - [`RenderStyle::Wireframe`]: never outlined.
+///
+/// Overlays from additional renders (highlights, atom pairs, the simulation
+/// cell, ...) are never outlined. Only silhouettes are outlined: the curve
+/// where two interpenetrating spheres, or a stick and a ball, meet is not.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SphereOutline {
-    /// Rim width in pixels of the render target. It stays the same on screen
-    /// however far the camera zooms, but a sphere only a few pixels across is
-    /// never more than half rim, so distant atoms do not turn solid.
+pub struct Outline {
+    /// Line width in pixels of the render target. It stays the same on screen
+    /// however far the camera zooms. In `Circles` a sphere only a few pixels
+    /// across is never more than half rim, so distant atoms do not turn
+    /// solid; the mesh styles' hull is not capped, so a far zoomed-out
+    /// ball-and-stick molecule darkens as its balls shrink towards the line
+    /// width.
     ///
     /// The interactive view renders at egui points, so this is in points
     /// there. [`crate::InteractiveMoleculeViewport::render_image`] scales it by
     /// the export's magnification over the on-screen view (supersampling
-    /// included), so an export shows the same rim as the screen.
+    /// included), so an export shows the same line as the screen.
     ///
     /// `0.0`, negative or non-finite widths draw no outline.
     pub width_px: f32,
-    /// Straight RGB rim colour, `0.0..=1.0`. The sphere's own alpha is kept.
+    /// Straight RGB line colour, `0.0..=1.0`.
     pub color: [f32; 3],
 }
 
-impl Default for SphereOutline {
-    /// A 1.5 px black rim.
+impl Default for Outline {
+    /// A 1.5 px black line.
     fn default() -> Self {
         Self {
             width_px: 1.5,
@@ -246,29 +272,74 @@ impl Default for SphereOutline {
     }
 }
 
-impl SphereOutline {
+impl Outline {
     /// Whether this outline draws anything at all.
     fn is_visible(&self) -> bool {
         self.width_px.is_finite() && self.width_px > 0.0
     }
 }
 
-/// The outline to apply to the main molecule draw, or `None` when the plain
-/// impostor pipeline should be used.
+/// The outline work one frame does for the molecule's own geometry. All
+/// `false` draws exactly what a renderer without an outline draws.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct OutlinePasses {
+    /// The molecule's sphere impostors use the outlined (`fs_outlined`)
+    /// pipeline instead of the plain one.
+    impostor_rim: bool,
+    /// The baked ball/stick mesh is drawn a second time as an inverted hull.
+    mesh_hull: bool,
+    /// The instanced bonds of the large-molecule `BallStick` fallback are
+    /// drawn a second time as an inverted hull.
+    bond_hull: bool,
+}
+
+impl OutlinePasses {
+    fn any(&self) -> bool {
+        self.impostor_rim || self.mesh_hull || self.bond_hull
+    }
+}
+
+/// Which outline passes to run for the molecule this frame.
 ///
-/// Only [`RenderStyle::Circles`] is outlined. The large-molecule fallback that
-/// draws `BallOnly`/`BallStick` through the same impostor pipeline is left
-/// plain: those styles have no outline when drawn as meshes, and the look
-/// should not change just because the molecule crossed the mesh budget.
-fn active_sphere_outline(
-    outline: Option<SphereOutline>,
+/// - `mesh_overflow`: a mesh style is drawn by the impostor fallback.
+/// - `low_mode`: `BallStick` is drawn through the line (wire) pipeline, which
+///   has no surfaces to outline.
+/// - `translucent`: the molecule draws without depth writes. The hull relies
+///   on the molecule's depth to hide all but its silhouette band, so the mesh
+///   styles (and, to look the same, their fallback) are left plain; `Circles`
+///   keeps its rim, which is part of each sphere's own fragment.
+fn outline_passes(
+    outline: Option<Outline>,
     render_style: RenderStyle,
-) -> Option<SphereOutline> {
-    outline.filter(|o| o.is_visible() && render_style == RenderStyle::Circles)
+    mesh_overflow: bool,
+    low_mode: bool,
+    translucent: bool,
+) -> OutlinePasses {
+    if !outline.is_some_and(|o| o.is_visible()) {
+        return OutlinePasses::default();
+    }
+    match render_style {
+        RenderStyle::Circles => OutlinePasses {
+            impostor_rim: true,
+            ..OutlinePasses::default()
+        },
+        RenderStyle::Wireframe => OutlinePasses::default(),
+        RenderStyle::BallStick | RenderStyle::BallOnly if translucent => OutlinePasses::default(),
+        RenderStyle::BallStick | RenderStyle::BallOnly if mesh_overflow => OutlinePasses {
+            impostor_rim: true,
+            bond_hull: render_style == RenderStyle::BallStick,
+            ..OutlinePasses::default()
+        },
+        RenderStyle::BallStick if low_mode => OutlinePasses::default(),
+        RenderStyle::BallStick | RenderStyle::BallOnly => OutlinePasses {
+            mesh_hull: true,
+            ..OutlinePasses::default()
+        },
+    }
 }
 
 /// The `(outline_px, outline_color)` uniform pair for `outline`.
-fn outline_uniforms(outline: Option<SphereOutline>) -> (f32, [f32; 4]) {
+fn outline_uniforms(outline: Option<Outline>) -> (f32, [f32; 4]) {
     match outline {
         Some(o) => (o.width_px, [o.color[0], o.color[1], o.color[2], 1.0]),
         None => (0.0, [0.0, 0.0, 0.0, 1.0]),
@@ -338,7 +409,7 @@ pub struct OffscreenRenderer {
     /// frame refills it instead of allocating.
     scratch_bonded_atoms: Vec<bool>,
     /// Silhouette rim for `Circles` atoms; `None` draws them as before.
-    sphere_outline: Option<SphereOutline>,
+    outline: Option<Outline>,
 }
 
 /// One [`AdditionalRender`]'s retained CPU scratch and GPU buffers.
@@ -431,7 +502,7 @@ impl OffscreenRenderer {
             scratch_bond_line_instances: Vec::new(),
             scratch_atom_cross_instances: Vec::new(),
             scratch_bonded_atoms: Vec::new(),
-            sphere_outline: None,
+            outline: None,
         }
     }
 
@@ -488,20 +559,24 @@ impl OffscreenRenderer {
         self.geometry_cache_key = None;
     }
 
-    /// The silhouette rim drawn on [`RenderStyle::Circles`] atoms, if any.
-    pub fn sphere_outline(&self) -> Option<SphereOutline> {
-        self.sphere_outline
+    /// The silhouette outline drawn around the molecule's atoms and bonds, if
+    /// any.
+    pub fn outline(&self) -> Option<Outline> {
+        self.outline
     }
 
-    /// Draw a rim along the silhouette of every atom sphere in
-    /// [`RenderStyle::Circles`], or pass `None` (the default) for plain
-    /// spheres. Other styles, and sphere overlays from additional renders, are
-    /// never outlined.
+    /// Draw a line along the silhouettes of the molecule's atoms and bonds in
+    /// [`RenderStyle::Circles`], [`RenderStyle::BallStick`] and
+    /// [`RenderStyle::BallOnly`], or pass `None` (the default) for none. It is
+    /// ignored in [`RenderStyle::Wireframe`], and overlays from additional
+    /// renders are never outlined. See [`Outline`] for how each style draws
+    /// it.
     ///
-    /// Only a uniform and the pipeline choice change, so this is cheap to
+    /// Only a uniform, the pipeline choice and (for the mesh styles) one extra
+    /// draw of the already uploaded geometry change, so this is cheap to
     /// toggle every frame and does not rebuild any geometry.
-    pub fn set_sphere_outline(&mut self, outline: Option<SphereOutline>) {
-        self.sphere_outline = outline;
+    pub fn set_outline(&mut self, outline: Option<Outline>) {
+        self.outline = outline;
     }
 
     pub fn preference(&self) -> OffscreenRendererPreference {
@@ -706,7 +781,6 @@ impl OffscreenRenderer {
         let mesh_overflow = matches!(render_style, RenderStyle::BallStick | RenderStyle::BallOnly)
             && frame.visible_atom_count() > MAX_MESH_ATOMS;
         let use_impostors = matches!(render_style, RenderStyle::Circles) || mesh_overflow;
-        let sphere_outline = active_sphere_outline(self.sphere_outline, render_style);
         // Wireframe has its own instanced pipelines and never goes through the
         // baked-vertex styles.
         let use_lines = matches!(render_style, RenderStyle::Wireframe);
@@ -746,6 +820,13 @@ impl OffscreenRenderer {
         let rebuild_impostors = use_impostors && cache_miss;
         // Decided here, before `gpu` takes a mutable borrow of `self`.
         let molecule_translucent = self.molecule_translucency(frame);
+        let outline_passes = outline_passes(
+            self.outline,
+            render_style,
+            mesh_overflow,
+            self.preference.is_low_mode(),
+            molecule_translucent,
+        );
 
         // When BallStick falls back to impostors, render its bonds via the
         // instanced cylinder pipeline (one instance per bond) so connectivity
@@ -961,7 +1042,8 @@ impl OffscreenRenderer {
         }
 
         let focal = 1.0 / (frame.fov_y * 0.5).tan();
-        let (outline_px, outline_color) = outline_uniforms(sphere_outline);
+        let (outline_px, outline_color) =
+            outline_uniforms(self.outline.filter(|_| outline_passes.any()));
         let uniforms = Uniforms {
             view_proj: frame.view_proj,
             viewport: [self.width as f32, self.height as f32],
@@ -1107,7 +1189,7 @@ impl OffscreenRenderer {
                         // Only the molecule's own atoms take the outlined
                         // variant; overlay sphere impostors below always use the
                         // plain one.
-                        let circles = if sphere_outline.is_some() {
+                        let circles = if outline_passes.impostor_rim {
                             &gpu.circles_outlined_pipeline
                         } else {
                             &gpu.circles_pipeline
@@ -1130,6 +1212,16 @@ impl OffscreenRenderer {
                                         0..gpu.bond_mesh_vertex_count,
                                         0..gpu.bond_instance_count,
                                     );
+                                    // The same bonds again as an inverted hull.
+                                    // Opaque only (see `outline_passes`), so it
+                                    // always writes depth.
+                                    if outline_passes.bond_hull {
+                                        pass.set_pipeline(&gpu.bond_outline_pipeline);
+                                        pass.draw(
+                                            0..gpu.bond_mesh_vertex_count,
+                                            0..gpu.bond_instance_count,
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -1162,6 +1254,16 @@ impl OffscreenRenderer {
                         if let Some(vertex_buffer) = &gpu.vertex_buffer {
                             pass.set_vertex_buffer(0, vertex_buffer.slice(..));
                             pass.draw(0..gpu.vertex_count, 0..1);
+                            // The same balls and sticks again as an inverted
+                            // hull: back faces only, pushed out by the outline
+                            // width. Drawn after the mesh so the depth it wrote
+                            // rejects the hull everywhere but the band just
+                            // outside each silhouette. Opaque only (see
+                            // `outline_passes`), so it always writes depth.
+                            if outline_passes.mesh_hull {
+                                pass.set_pipeline(&gpu.mesh_outline_pipeline);
+                                pass.draw(0..gpu.vertex_count, 0..1);
+                            }
                         }
                     }
                 }
@@ -2040,74 +2142,173 @@ mod tests {
     }
 
     #[test]
-    fn sphere_outline_is_off_by_default_and_settable() {
+    fn outline_is_off_by_default_and_settable() {
         let mut renderer = OffscreenRenderer::new();
-        assert_eq!(renderer.sphere_outline(), None);
+        assert_eq!(renderer.outline(), None);
 
-        let outline = SphereOutline {
+        let outline = Outline {
             width_px: 2.5,
             color: [0.2, 0.1, 0.0],
         };
-        renderer.set_sphere_outline(Some(outline));
-        assert_eq!(renderer.sphere_outline(), Some(outline));
+        renderer.set_outline(Some(outline));
+        assert_eq!(renderer.outline(), Some(outline));
 
-        renderer.set_sphere_outline(None);
-        assert_eq!(renderer.sphere_outline(), None);
+        renderer.set_outline(None);
+        assert_eq!(renderer.outline(), None);
     }
 
     #[test]
-    fn sphere_outline_does_not_invalidate_the_geometry_cache() {
+    fn outline_does_not_invalidate_the_geometry_cache() {
         let mut renderer = OffscreenRenderer::new();
-        let key = GeometryCacheKey {
-            geometry_revision: 7,
-            render_style: RenderStyle::Circles,
-            mesh_resolution: 16,
-        };
-        renderer.geometry_cache_key = Some(key);
-        renderer.set_sphere_outline(Some(SphereOutline::default()));
-        assert_eq!(renderer.geometry_cache_key, Some(key));
+        for render_style in [RenderStyle::Circles, RenderStyle::BallStick] {
+            let key = GeometryCacheKey {
+                geometry_revision: 7,
+                render_style,
+                mesh_resolution: 16,
+            };
+            renderer.geometry_cache_key = Some(key);
+            renderer.set_outline(Some(Outline::default()));
+            assert_eq!(renderer.geometry_cache_key, Some(key));
+            renderer.set_outline(None);
+            assert_eq!(renderer.geometry_cache_key, Some(key));
+        }
+    }
+
+    /// `outline_passes` for an opaque molecule in `style`, drawn as meshes.
+    fn passes(outline: Option<Outline>, style: RenderStyle) -> OutlinePasses {
+        outline_passes(outline, style, false, false, false)
+    }
+
+    const RIM: OutlinePasses = OutlinePasses {
+        impostor_rim: true,
+        mesh_hull: false,
+        bond_hull: false,
+    };
+    const MESH_HULL: OutlinePasses = OutlinePasses {
+        impostor_rim: false,
+        mesh_hull: true,
+        bond_hull: false,
+    };
+    const NONE: OutlinePasses = OutlinePasses {
+        impostor_rim: false,
+        mesh_hull: false,
+        bond_hull: false,
+    };
+
+    #[test]
+    fn each_style_gets_its_own_outline_pipelines() {
+        let outline = Some(Outline::default());
+        assert_eq!(passes(outline, RenderStyle::Circles), RIM);
+        assert_eq!(passes(outline, RenderStyle::BallStick), MESH_HULL);
+        assert_eq!(passes(outline, RenderStyle::BallOnly), MESH_HULL);
+        assert_eq!(passes(outline, RenderStyle::Wireframe), NONE);
     }
 
     #[test]
-    fn only_circles_with_a_visible_width_are_outlined() {
-        let outline = SphereOutline::default();
-        assert_eq!(
-            active_sphere_outline(Some(outline), RenderStyle::Circles),
-            Some(outline)
-        );
-        assert_eq!(active_sphere_outline(None, RenderStyle::Circles), None);
-
-        // The impostor fallback for oversized mesh styles stays plain, and the
-        // mesh and line styles have no impostors to outline.
+    fn no_outline_runs_no_outline_pass_in_any_style() {
         for style in [
-            RenderStyle::BallOnly,
+            RenderStyle::Circles,
             RenderStyle::BallStick,
+            RenderStyle::BallOnly,
             RenderStyle::Wireframe,
         ] {
-            assert_eq!(
-                active_sphere_outline(Some(outline), style),
-                None,
-                "{style:?}"
-            );
+            for overflow in [false, true] {
+                for low in [false, true] {
+                    for translucent in [false, true] {
+                        let p = outline_passes(None, style, overflow, low, translucent);
+                        assert_eq!(p, NONE, "{style:?} {overflow} {low} {translucent}");
+                        assert!(!p.any());
+                    }
+                }
+            }
         }
+    }
 
+    #[test]
+    fn invisible_widths_run_no_outline_pass() {
         for width_px in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            let invisible = SphereOutline {
+            let invisible = Some(Outline {
                 width_px,
-                ..outline
-            };
-            assert_eq!(
-                active_sphere_outline(Some(invisible), RenderStyle::Circles),
-                None,
-                "width {width_px}"
-            );
+                ..Outline::default()
+            });
+            for style in [RenderStyle::Circles, RenderStyle::BallStick] {
+                assert_eq!(passes(invisible, style), NONE, "{style:?} width {width_px}");
+            }
         }
+    }
+
+    /// Past the mesh budget the mesh styles are drawn as impostors (and
+    /// BallStick's bonds as instanced cylinders); they stay outlined there.
+    #[test]
+    fn the_large_molecule_fallback_is_outlined_too() {
+        let outline = Some(Outline::default());
+        assert_eq!(
+            outline_passes(outline, RenderStyle::BallStick, true, false, false),
+            OutlinePasses {
+                impostor_rim: true,
+                mesh_hull: false,
+                bond_hull: true,
+            }
+        );
+        assert_eq!(
+            outline_passes(outline, RenderStyle::BallOnly, true, false, false),
+            RIM
+        );
+        // Low mode does not apply once the impostors take over.
+        assert_eq!(
+            outline_passes(outline, RenderStyle::BallStick, true, true, false),
+            OutlinePasses {
+                impostor_rim: true,
+                mesh_hull: false,
+                bond_hull: true,
+            }
+        );
+    }
+
+    /// The hull needs the molecule's depth to hide all but the silhouette
+    /// band, so the mesh styles drop it while the molecule is translucent.
+    /// `Circles` keeps its rim, which lives in each sphere's own fragment.
+    #[test]
+    fn a_translucent_molecule_keeps_only_the_circles_rim() {
+        let outline = Some(Outline::default());
+        assert_eq!(
+            outline_passes(outline, RenderStyle::Circles, false, false, true),
+            RIM
+        );
+        for style in [RenderStyle::BallStick, RenderStyle::BallOnly] {
+            for overflow in [false, true] {
+                assert_eq!(
+                    outline_passes(outline, style, overflow, false, true),
+                    NONE,
+                    "{style:?} overflow {overflow}"
+                );
+            }
+        }
+    }
+
+    /// BallStick's low mode draws the mesh through the line pipeline, which
+    /// has no surface to outline. BallOnly ignores low mode.
+    #[test]
+    fn ballstick_low_mode_is_not_outlined() {
+        let outline = Some(Outline::default());
+        assert_eq!(
+            outline_passes(outline, RenderStyle::BallStick, false, true, false),
+            NONE
+        );
+        assert_eq!(
+            outline_passes(outline, RenderStyle::BallOnly, false, true, false),
+            MESH_HULL
+        );
+        assert_eq!(
+            outline_passes(outline, RenderStyle::Circles, false, true, false),
+            RIM
+        );
     }
 
     #[test]
     fn outline_uniforms_carry_width_and_opaque_color() {
         assert_eq!(outline_uniforms(None), (0.0, [0.0, 0.0, 0.0, 1.0]));
-        let outline = SphereOutline {
+        let outline = Outline {
             width_px: 3.0,
             color: [0.25, 0.5, 0.75],
         };
