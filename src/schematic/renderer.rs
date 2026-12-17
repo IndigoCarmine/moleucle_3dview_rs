@@ -1273,6 +1273,14 @@ impl MoleculeRenderer for SchematicRenderer {
     fn set_outline(&mut self, outline: Option<Outline>) {
         self.outline = outline;
     }
+
+    fn overlay_bounding_sphere(&self) -> Option<(Vec3, f32)> {
+        crate::renderer::sphere_around(self.overlay_instances.iter().flat_map(|c| {
+            let a = Vec3::new(c.a_radius[0], c.a_radius[1], c.a_radius[2]);
+            let b = Vec3::new(c.b_pad[0], c.b_pad[1], c.b_pad[2]);
+            [(a, c.a_radius[3]), (b, c.a_radius[3])]
+        }))
+    }
 }
 
 #[cfg(test)]

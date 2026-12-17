@@ -239,6 +239,9 @@ pub struct SketchRenderer {
     /// Between `set_lod_locked(true)` and `(false)`: an image export.
     exporting: bool,
     last_info: SketchFrameInfo,
+    /// Around the overlay geometry of the last frame, for
+    /// [`MoleculeRenderer::overlay_bounding_sphere`].
+    overlay_bounds: Option<(lin_alg::f32::Vec3, f32)>,
 }
 
 impl Default for SketchRenderer {
@@ -278,6 +281,7 @@ impl SketchRenderer {
             moving: false,
             exporting: false,
             last_info: SketchFrameInfo::default(),
+            overlay_bounds: None,
         }
     }
 
@@ -694,6 +698,18 @@ impl MoleculeRenderer for SketchRenderer {
 
         let uniform = self.frame_uniform(frame, draft);
         let (ov_spheres, ov_mesh) = self.collect_overlays(frame);
+        self.overlay_bounds = crate::renderer::sphere_around(
+            ov_spheres
+                .iter()
+                .map(|s| {
+                    let c = s.center;
+                    (lin_alg::f32::Vec3::new(c[0], c[1], c[2]), s.radius)
+                })
+                .chain(ov_mesh.iter().map(|v| {
+                    let p = v.position;
+                    (lin_alg::f32::Vec3::new(p[0], p[1], p[2]), 0.0)
+                })),
+        );
 
         let gpu = self.gpu.as_mut().expect("checked above");
         let targets = self.targets.as_ref().expect("checked above");
@@ -945,6 +961,10 @@ impl MoleculeRenderer for SketchRenderer {
 
     fn wants_refinement(&self) -> bool {
         self.last_info.draft
+    }
+
+    fn overlay_bounding_sphere(&self) -> Option<(lin_alg::f32::Vec3, f32)> {
+        self.overlay_bounds
     }
 }
 

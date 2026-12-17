@@ -1172,6 +1172,18 @@ impl MoleculeRenderer for PresentationRenderer {
     fn wants_refinement(&self) -> bool {
         self.last_frame.interactive && self.quality == Quality::Auto
     }
+
+    fn overlay_bounding_sphere(&self) -> Option<(Vec3, f32)> {
+        crate::renderer::sphere_around(self.overlay_batches.iter().flat_map(|batch| {
+            let points = batch.vertices.iter().map(|v| {
+                (Vec3::new(v.position[0], v.position[1], v.position[2]), 0.0)
+            });
+            let spheres = batch.spheres.iter().map(|s| {
+                (Vec3::new(s.center[0], s.center[1], s.center[2]), s.radius)
+            });
+            points.chain(spheres)
+        }))
+    }
 }
 
 /// Blocking readback of an Rgba8 texture as tightly packed top-down rows.

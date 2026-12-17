@@ -16,6 +16,7 @@ use crate::additional_render::AdditionalRender;
 use crate::frame_state::RenderFrameState;
 use crate::offscreen_renderer::{LodSettings, OffscreenRenderer, Outline, RenderStyle};
 use egui::TextureId;
+use lin_alg::f32::Vec3;
 
 /// What [`MoleculeRenderer::mesh_resolution`] reports for renderers that do
 /// not tessellate.
@@ -122,6 +123,18 @@ pub trait MoleculeRenderer {
     /// one more repaint while this is `true`.
     fn wants_refinement(&self) -> bool {
         false
+    }
+
+    /// A sphere `(centre, radius)` around everything the registered overlays
+    /// drew in the last frame (one periodic image), or `None` when they drew
+    /// nothing or the renderer does not track it.
+    ///
+    /// [`crate::InteractiveMoleculeViewport`] fits the camera's near/far clip
+    /// planes around the molecule and this, so overlays that reach past the
+    /// atoms (a simulation cell, axes) are not clipped. It lags the overlays
+    /// by at most one frame.
+    fn overlay_bounding_sphere(&self) -> Option<(Vec3, f32)> {
+        None
     }
 }
 
@@ -232,5 +245,105 @@ impl MoleculeRenderer for OffscreenRenderer {
     #[inline]
     fn set_outline(&mut self, outline: Option<Outline>) {
         OffscreenRenderer::set_outline(self, outline)
+    }
+
+    #[inline]
+    fn overlay_bounding_sphere(&self) -> Option<(Vec3, f32)> {
+        OffscreenRenderer::overlay_bounding_sphere(self)
+    }
+}
+
+/// A sphere around a molecule's atoms, padded by the largest van der Waals
+/// radius so it covers the atoms' surfaces in every style, not just their
+/// centres. `None` for no molecule or no atoms. O(atoms).
+pub(crate) fn molecule_bounding_sphere(
+    molecule: Option<&crate::Molecule>,
+) -> Option<(Vec3, f32)> {
+    let mol = molecule?;
+    let (min, max) =
+        crate::offscreen_renderer::bounds_of(mol.atoms.iter().map(|atom| atom.position))?;
+    let padding = mol
+        .atoms
+        .iter()
+        .map(|atom| crate::atom_radii::vdw_radius(&atom.element))
+        .fold(0.0_f32, f32::max);
+    let center = (min + max) * 0.5;
+    Some((center, (max - center).magnitude() + padding))
+}
+
+/// The smallest sphere about `a`'s centre that also contains `b` (or
+/// whichever exists). Not minimal, but conservative and cheap.
+pub(crate) fn merge_spheres(
+    a: Option<(Vec3, f32)>,
+    b: Option<(Vec3, f32)>,
+) -> Option<(Vec3, f32)> {
+    match (a, b) {
+        (Some((center, radius)), Some((other, other_radius))) => {
+            let reach = (other - center).magnitude() + other_radius;
+            Some((center, radius.max(reach)))
+        }
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
+/// A sphere around spheres given as `(centre, radius)` (a point is radius 0):
+/// the centre of their bounding box and its half diagonal. Conservative, not
+/// minimal. `None` for no items.
+pub(crate) fn sphere_around(items: impl IntoIterator<Item = (Vec3, f32)>) -> Option<(Vec3, f32)> {
+    let (min, max) = crate::offscreen_renderer::bounds_of(items.into_iter().flat_map(
+        |(c, r)| {
+            let r = Vec3::new(r, r, r);
+            [c - r, c + r]
+        },
+    ))?;
+    let center = (min + max) * 0.5;
+    Some((center, (max - center).magnitude()))
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::*;
+
+    #[test]
+    fn sphere_around_covers_every_item() {
+        let items = [
+            (Vec3::new(0.0, 0.0, 0.0), 0.5),
+            (Vec3::new(4.0, 0.0, 0.0), 1.0),
+            (Vec3::new(0.0, -2.0, 1.0), 0.0),
+        ];
+        let (center, radius) = sphere_around(items).unwrap();
+        for (c, r) in items {
+            assert!((c - center).magnitude() + r <= radius + 1e-5);
+        }
+        assert!(sphere_around(std::iter::empty()).is_none());
+    }
+
+    #[test]
+    fn merge_spheres_keeps_the_first_centre_and_covers_both() {
+        let a = (Vec3::new(0.0, 0.0, 0.0), 1.0);
+        let b = (Vec3::new(5.0, 0.0, 0.0), 2.0);
+        let (center, radius) = merge_spheres(Some(a), Some(b)).unwrap();
+        assert_eq!((center.x, center.y, center.z), (0.0, 0.0, 0.0));
+        assert!((radius - 7.0).abs() < 1e-5);
+        assert_eq!(merge_spheres(None, Some(b)).map(|s| s.1), Some(2.0));
+        assert_eq!(merge_spheres(Some(a), None).map(|s| s.1), Some(1.0));
+        assert!(merge_spheres(None, None).is_none());
+    }
+
+    #[test]
+    fn molecule_bounding_sphere_pads_by_the_largest_vdw_radius() {
+        use crate::{Atom, Element, Molecule};
+        let molecule = Molecule::from_atoms_bonds(
+            vec![
+                Atom::new(Vec3::new(-1.0, 0.0, 0.0), Element::new("C")),
+                Atom::new(Vec3::new(1.0, 0.0, 0.0), Element::new("C")),
+            ],
+            Vec::new(),
+        );
+        let (center, radius) = molecule_bounding_sphere(Some(&molecule)).unwrap();
+        assert!(center.magnitude() < 1e-6);
+        assert!((radius - (1.0 + crate::atom_radii::vdw_radius("C"))).abs() < 1e-5);
+        assert!(molecule_bounding_sphere(None).is_none());
     }
 }

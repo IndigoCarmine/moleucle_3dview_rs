@@ -14,7 +14,7 @@ mod render_styles;
 
 pub use lod::LodSettings;
 
-use crate::atom_radii::{ball_stick_radius, vdw_radius};
+use crate::atom_radii::ball_stick_radius;
 use gpu::{
     create_gpu_resources, upload_instances, GpuResources, CYLINDER_VERTICES, SPHERE_VERTICES,
 };
@@ -1488,19 +1488,7 @@ impl OffscreenRenderer {
                 Some((center, radius))
             }
             _ => {
-                let measured = frame.molecule.and_then(|mol| {
-                    let (min, max) = bounds_of(mol.atoms.iter().map(|atom| atom.position))?;
-                    let center = (min + max) * 0.5;
-                    // Pad by the largest radius any style would draw, so the
-                    // sphere covers the atoms' surfaces and not just their
-                    // centres.
-                    let padding = mol
-                        .atoms
-                        .iter()
-                        .map(|atom| vdw_radius(&atom.element))
-                        .fold(0.0_f32, f32::max);
-                    Some((center, (max - center).magnitude() + padding))
-                });
+                let measured = crate::renderer::molecule_bounding_sphere(frame.molecule);
                 self.molecule_bounds = measured
                     .map(|(center, radius)| (frame.geometry_revision, center, radius));
                 measured
@@ -1509,24 +1497,22 @@ impl OffscreenRenderer {
 
         // Grow it to cover the overlays. They are rebuilt every frame, so their
         // bounds are current by construction.
-        let mut sphere = molecule_bounds;
+        crate::renderer::merge_spheres(molecule_bounds, self.overlay_bounding_sphere())
+    }
+
+    /// A sphere around the overlay geometry of the last frame (one periodic
+    /// image), or `None` when the overlays drew nothing. See
+    /// [`crate::MoleculeRenderer::overlay_bounding_sphere`].
+    pub fn overlay_bounding_sphere(&self) -> Option<(Vec3, f32)> {
+        let mut sphere = None;
         for batch in &self.additional_batches {
             let Some((min, max)) = batch.bounds else {
                 continue;
             };
             let batch_center = (min + max) * 0.5;
             let batch_radius = (max - batch_center).magnitude();
-            sphere = Some(match sphere {
-                None => (batch_center, batch_radius),
-                Some((center, radius)) => {
-                    // Smallest sphere about `center` that also contains the
-                    // batch's. Not minimal, but conservative and cheap.
-                    let reach = (batch_center - center).magnitude() + batch_radius;
-                    (center, radius.max(reach))
-                }
-            });
+            sphere = crate::renderer::merge_spheres(sphere, Some((batch_center, batch_radius)));
         }
-
         sphere
     }
 
@@ -1612,7 +1598,7 @@ fn pixels_per_unit(m: &[f32; 16], height: f32) -> f32 {
 }
 
 /// Axis-aligned bounds of a point cloud, or `None` when it is empty.
-fn bounds_of(points: impl Iterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
+pub(crate) fn bounds_of(points: impl Iterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
     let mut bounds: Option<(Vec3, Vec3)> = None;
     for p in points {
         match &mut bounds {
