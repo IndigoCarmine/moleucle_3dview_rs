@@ -20,6 +20,8 @@
 //! ```text
 //! cargo run --release --example renderer_bench [-- --frames 60 --size 1280x800 --res 6 --filter BallStick --atoms 30,1000 --early-depth]
 //! ```
+// `--res` calls the deprecated (inert) `set_mesh_resolution`, kept so the same
+// file still drives the mesh resolution on older checkouts.
 #![allow(deprecated)]
 
 use egui_wgpu::wgpu;
@@ -175,7 +177,6 @@ fn main() {
             }
             for style in [
                 RenderStyle::BallStick,
-                RenderStyle::BallOnly,
                 RenderStyle::Circles,
                 RenderStyle::Wireframe,
             ] {
