@@ -2,6 +2,7 @@ use crate::frame_state::RenderFrameState;
 use crate::overlays::{SelectedAtomRender, SelectedAtomRenderState};
 
 use crate::render_state::{new_shared_states, set_state_by_type, SharedRenderStates};
+use crate::renderer::MoleculeRenderer;
 use crate::{
     camera, offscreen_renderer::LodSettings, Camera, Molecule, MoleculeViewer, OffscreenRenderer,
     Outline, RenderStyle,
@@ -230,10 +231,18 @@ struct HoverPickKey {
     geometry_revision: u64,
 }
 
-pub struct InteractiveMoleculeViewport {
+/// The camera, the mouse handling, the renderer and the overlay list of one
+/// molecule view.
+///
+/// Generic over the renderer: the default, [`OffscreenRenderer`], is the fast
+/// interactive one, so code that names plain `InteractiveMoleculeViewport`
+/// keeps using it unchanged. [`Self::with_renderer`] plugs in any other
+/// [`MoleculeRenderer`], e.g. [`crate::PresentationRenderer`]. Dispatch is
+/// static, so the abstraction costs nothing per frame.
+pub struct InteractiveMoleculeViewport<R: MoleculeRenderer = OffscreenRenderer> {
     viewer: MoleculeViewer,
     camera: camera::OrbitalCamera,
-    offscreen: OffscreenRenderer,
+    offscreen: R,
     shared_states: SharedRenderStates,
     /// Events raised during [`Self::show`], waiting to be drained by the host.
     events: Vec<ViewPortEvent>,
@@ -248,10 +257,18 @@ pub struct InteractiveMoleculeViewport {
 
 impl InteractiveMoleculeViewport {
     pub fn new() -> Self {
+        Self::with_renderer(OffscreenRenderer::new())
+    }
+}
+
+impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
+    /// A viewport drawing through `renderer`. Registers the selected-atom
+    /// overlay on it, exactly as [`InteractiveMoleculeViewport::new`] does.
+    pub fn with_renderer(mut renderer: R) -> Self {
         let viewer = MoleculeViewer::new();
         let shared_states = new_shared_states();
-        let mut offscreen = OffscreenRenderer::new();
-        offscreen.add_additional_render(Box::new(SelectedAtomRender::new()));
+        renderer.add_additional_render(Box::new(SelectedAtomRender::new()));
+        let offscreen = renderer;
 
         Self {
             viewer,
@@ -262,6 +279,16 @@ impl InteractiveMoleculeViewport {
             hovered_atom: None,
             last_hover_pick: None,
         }
+    }
+
+    /// The renderer this viewport draws through.
+    pub fn renderer(&self) -> &R {
+        &self.offscreen
+    }
+
+    /// Mutable access to the renderer, for renderer-specific settings.
+    pub fn renderer_mut(&mut self) -> &mut R {
+        &mut self.offscreen
     }
 
     /// Expose a way to add an AdditionalRender to the internal viewer from callers.
@@ -684,6 +711,9 @@ impl InteractiveMoleculeViewport {
 
         let ctx = ui.ctx();
         self.handle_interaction(ctx, &response);
+        if self.offscreen.wants_refinement() {
+            ctx.request_repaint();
+        }
         Ok(())
     }
 
