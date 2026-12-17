@@ -397,3 +397,42 @@ fn dark_palette_on_screen_and_exported() {
     assert_eq!(export.rgba[3], 0, "export corner must be transparent");
     assert!(export.rgba.chunks_exact(4).any(bright_teal));
 }
+
+/// A red rod below the molecule, added the way the built-in overlays add
+/// theirs (`AdditionalRender::add_cylinder`, i.e. `Scene::cylinder_impostors`).
+struct RedRod(Vec3, Vec3);
+
+impl moleucle_3dview_rs::AdditionalRender for RedRod {
+    fn update_scene(
+        &self,
+        scene: &mut moleucle_3dview_rs::Scene,
+        _frame: &RenderFrameState<'_>,
+    ) {
+        self.add_cylinder(scene, self.0, self.1, 0.04, (1.0, 0.0, 0.0, 1.0));
+    }
+}
+
+#[test]
+fn overlay_cylinder_impostors_are_drawn() {
+    let Some(state) = render_state() else { return };
+    let mol = phenylhexane();
+    let camera = camera_for(&mol);
+    let is_red = |p: &&[u8]| p[0] as i32 > p[1] as i32 + 80 && p[0] as i32 > p[2] as i32 + 80;
+
+    let mut plain = SchematicRenderer::new();
+    let before = render(&state, &mut plain, &frame(&mol, &camera, WHITE));
+    let red_before = pixels(&before).filter(is_red).count();
+
+    let mut renderer = SchematicRenderer::new();
+    let c = mol.center();
+    renderer.add_additional_render(Box::new(RedRod(
+        c + Vec3::new(-0.6, -0.45, 0.0),
+        c + Vec3::new(0.6, -0.45, 0.0),
+    )));
+    let image = render(&state, &mut renderer, &frame(&mol, &camera, WHITE));
+    let red = pixels(&image).filter(is_red).count();
+    assert!(
+        red > red_before + 100,
+        "overlay rod pixels: {red} (without the overlay: {red_before})"
+    );
+}

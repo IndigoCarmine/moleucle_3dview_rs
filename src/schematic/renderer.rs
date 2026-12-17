@@ -511,6 +511,13 @@ impl SchematicRenderer {
                 let c = Vec3::new(s.center[0], s.center[1], s.center[2]);
                 push(c, c, s.radius, s.color);
             }
+            // Rods from `add_cylinder` (selection, atom pairs, cell edges,
+            // axes): drawn as capsules like every other stroke here.
+            for c in &scene.cylinder_impostors {
+                let a = Vec3::new(c.start[0], c.start[1], c.start[2]);
+                let b = Vec3::new(c.end[0], c.end[1], c.end[2]);
+                push(a, b, c.radius, c.color);
+            }
             for e in &scene.entities {
                 let color = [e.color.0, e.color.1, e.color.2, e.color.3 * e.opacity];
                 match e.scale_partial {
