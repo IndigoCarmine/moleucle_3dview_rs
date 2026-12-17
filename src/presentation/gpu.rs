@@ -111,6 +111,11 @@ pub(super) struct Gpu {
     pub meshes: PipelinePair,
     pub sphere_oit: wgpu::RenderPipeline,
     pub bond_oit: wgpu::RenderPipeline,
+    /// The molecule's spheres and bonds into the depth target only (colour
+    /// and id targets attached but untouched): glass writes no depth, and its
+    /// ink lines need its nearest surface.
+    pub sphere_depth: wgpu::RenderPipeline,
+    pub bond_depth: wgpu::RenderPipeline,
     pub ssao: wgpu::RenderPipeline,
     pub blur_h: wgpu::RenderPipeline,
     pub blur_v: wgpu::RenderPipeline,
@@ -347,6 +352,19 @@ pub(super) fn create(device: &wgpu::Device) -> Gpu {
         }),
     ];
 
+    let depth_only_targets = [
+        Some(wgpu::ColorTargetState {
+            format: COLOR_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::empty(),
+        }),
+        Some(wgpu::ColorTargetState {
+            format: ID_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::empty(),
+        }),
+    ];
+
     let fullscreen = |label: &str, fs: &str, format: wgpu::TextureFormat| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
@@ -489,6 +507,24 @@ pub(super) fn create(device: &wgpu::Device) -> Gpu {
             back,
             &oit_targets,
             false,
+        ),
+        sphere_depth: scene_pipeline(
+            "presentation-sphere-depth",
+            "vs_sphere",
+            "fs_sphere",
+            sphere_layout(),
+            None,
+            &depth_only_targets,
+            true,
+        ),
+        bond_depth: scene_pipeline(
+            "presentation-bond-depth",
+            "vs_bond",
+            "fs_bond",
+            bond_layout(),
+            back,
+            &depth_only_targets,
+            true,
         ),
         ssao: fullscreen("presentation-ssao", "fs_ssao", AO_FORMAT),
         blur_h: fullscreen("presentation-blur-h", "fs_blur_h", AO_FORMAT),

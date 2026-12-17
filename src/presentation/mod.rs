@@ -14,7 +14,9 @@
 //!    every style; bonds are ray-traced cylinders split at the midpoint into
 //!    the two atom colours. Both write their exact per-pixel depth. Overlays
 //!    ([`AdditionalRender`] scenes) are drawn too. Glass looks draw the
-//!    molecule with weighted-blended order-independent transparency.
+//!    molecule with weighted-blended order-independent transparency (and,
+//!    only when they have ink lines, its nearest surface into the depth
+//!    target afterwards, for the lines).
 //! 2. **SSAO** from depth alone (normals reconstructed from depth) at half the
 //!    internal resolution, then a depth-aware separable blur. On backdrop
 //!    pixels the same pass computes the soft backdrop shadow some looks use.
@@ -881,6 +883,45 @@ impl PresentationRenderer {
             }
         }
 
+        // Glass writes no depth, so its ink lines (when the look has any, as
+        // when an outline is switched on) need the beads' nearest surface in
+        // the depth target. Drawn after the OIT pass, which has already been
+        // tested against the opaque overlays; without lines the frame is
+        // exactly as before.
+        if glass && sil_mode > 0.0 {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("presentation-glass-depth"),
+                color_attachments: &[
+                    Some(load_attachment(&targets.color)),
+                    Some(load_attachment(&targets.id)),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &targets.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &gpu.globals_bind_group, &[]);
+            for &offset in &offsets {
+                pass.set_bind_group(1, &gpu.image_bind_group, &[offset]);
+                draw_molecule(
+                    &mut pass,
+                    &gpu.sphere_depth,
+                    &gpu.bond_depth,
+                    self.sphere_buffer.as_ref(),
+                    self.sphere_count,
+                    self.bond_buffer.as_ref(),
+                    self.bond_count,
+                );
+            }
+        }
+
         let output_view = self.output_view.as_ref().expect("checked above");
         fullscreen(&mut encoder, "presentation-ssao", &targets.ao_a, &gpu.ssao, &targets.ssao_bg);
         if ao_on || shadow_on {
@@ -946,6 +987,19 @@ fn clear_attachment(
         depth_slice: None,
         ops: wgpu::Operations {
             load: wgpu::LoadOp::Clear(color),
+            store: wgpu::StoreOp::Store,
+        },
+    }
+}
+
+/// An attachment kept as it is (loaded and stored).
+fn load_attachment(view: &wgpu::TextureView) -> wgpu::RenderPassColorAttachment<'_> {
+    wgpu::RenderPassColorAttachment {
+        view,
+        resolve_target: None,
+        depth_slice: None,
+        ops: wgpu::Operations {
+            load: wgpu::LoadOp::Load,
             store: wgpu::StoreOp::Store,
         },
     }
