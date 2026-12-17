@@ -162,6 +162,10 @@ pub struct Look {
     pub ssaa: u32,
 }
 
+/// Width in screen pixels of the ink line [`Look::outline_when_on`] gives a
+/// look that draws none of its own.
+pub const FORCED_OUTLINE_WIDTH_PX: f32 = 1.5;
+
 const NO_SHADOW: BackdropShadow = BackdropShadow {
     strength: 0.0,
     radius: 0.0,
@@ -414,6 +418,29 @@ impl Look {
             },
             backdrop_shadow: NO_SHADOW,
             ssaa: 2,
+        }
+    }
+
+    /// The ink line to draw when a host switches outlines **on** for this look,
+    /// in screen pixels and sRGB, for [`crate::MoleculeRenderer::set_outline`]
+    /// (scaled like any outline for an export): the look's own
+    /// [`Silhouette`] when it has one (Paper, Stage, Editorial), otherwise
+    /// [`FORCED_OUTLINE_WIDTH_PX`] wide in the ink of its theme's lined preset
+    /// (Paper's near-black on light looks, Stage's black on dark ones).
+    ///
+    /// The line follows the look's [`SilhouetteMode`]: Editorial's line
+    /// around every atom is its silhouette, so it comes and goes with it.
+    pub fn outline_when_on(&self) -> crate::Outline {
+        let own = self.silhouette;
+        if own.width_px > 0.0 {
+            return crate::Outline {
+                width_px: own.width_px,
+                color: own.color,
+            };
+        }
+        crate::Outline {
+            width_px: FORCED_OUTLINE_WIDTH_PX,
+            color: Self::for_theme(self.theme).silhouette.color,
         }
     }
 
@@ -873,5 +900,25 @@ mod tests {
         assert!((contrast_ratio([0.0; 3], [1.0; 3]) - 21.0).abs() < 1e-3);
         let lab = srgb_to_lab([1.0, 1.0, 1.0]);
         assert!((lab[0] - 100.0).abs() < 0.1 && lab[1].abs() < 0.5 && lab[2].abs() < 0.5);
+    }
+
+    #[test]
+    fn outline_when_on_keeps_a_look_s_own_line_and_gives_the_others_one() {
+        for look in Look::presets() {
+            let line = look.outline_when_on();
+            assert!(line.width_px > 0.0, "{}: a visible line", look.name);
+            if look.silhouette.width_px > 0.0 {
+                assert_eq!(line.width_px, look.silhouette.width_px, "{}", look.name);
+                assert_eq!(line.color, look.silhouette.color, "{}", look.name);
+            } else {
+                assert_eq!(line.width_px, FORCED_OUTLINE_WIDTH_PX, "{}", look.name);
+                let ink = Look::for_theme(look.theme).silhouette.color;
+                assert_eq!(line.color, ink, "{}: its theme's ink", look.name);
+            }
+        }
+        // A look whose line was switched off still gets one back.
+        let mut paper = Look::paper();
+        paper.silhouette.width_px = 0.0;
+        assert_eq!(paper.outline_when_on().width_px, FORCED_OUTLINE_WIDTH_PX);
     }
 }

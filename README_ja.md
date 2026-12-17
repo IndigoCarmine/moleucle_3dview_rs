@@ -75,6 +75,15 @@ fn main() {
 
 完全な実行可能な例については、`examples/simple_viewer.rs`を参照してください。
 
+## 外観に依らない背景色と輪郭線
+
+`PresentationRenderer`（`Look` の各外観）・`SchematicRenderer`・`SketchRenderer` はそれぞれ独自の背景と線を持ちますが、ホスト側で外観とは独立に上書きできます。
+
+- 背景色を指定する: `PresentationRenderer::set_use_look_background(false)`、スケマティックは `palette.background = None`（または `Some(色)`）、スケッチは `SketchBackground::FrameClearColor` にして、フレームの `clear_color` に不透明な色を渡す。深度キューはその色へフェードし、Porcelain/Titanium の背景影はその色の上に落ち、スケマティックのハローはその色で切り抜かれる。
+- 輪郭線あり: プレゼンテーションは `set_outline(Some(look.outline_when_on()))`（線のない外観は `look::FORCED_OUTLINE_WIDTH_PX` 幅・テーマのインク色。ガラスでも描かれる）。スケマティックは `set_outline(Some(..))`、スケッチは正の幅。
+- 輪郭線なし: `set_outline(None)`、スケッチは負の幅（ピクセルスケールは保持）。Editorial の原子ごとの線も輪郭線として消える。
+- 書き出しは背景の設定に関わらず常に透明。既定のままなら各レンダラーの描画は従来と完全に同一。
+
 ## サンプルの実行
 
 提供されているサンプルを使用してビューアを動作させるには：

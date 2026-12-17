@@ -166,7 +166,9 @@ pub enum SketchBackground {
     Paper,
     /// Plain white.
     White,
-    /// The frame's [`RenderFrameState::clear_color`], flat.
+    /// The frame's [`RenderFrameState::clear_color`], flat: how a host shows
+    /// the sketch on a background colour of its own. No paper texture; the
+    /// atoms keep their own white paper base, as in an export.
     FrameClearColor,
 }
 
