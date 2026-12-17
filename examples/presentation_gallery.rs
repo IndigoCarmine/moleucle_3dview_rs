@@ -324,7 +324,7 @@ impl Renderers {
     fn set_style(&mut self, style: PresentationStyle) {
         let current_style = match style {
             PresentationStyle::BallAndStick | PresentationStyle::Licorice => RenderStyle::BallStick,
-            PresentationStyle::Spheres => RenderStyle::BallOnly,
+            PresentationStyle::Spheres => RenderStyle::Circles,
         };
         for r in &mut self.current {
             r.set_render_style(current_style);
@@ -400,11 +400,11 @@ fn render_view(
                 [0.0, 0.0, 0.0, 1.0]
             };
             r.ensure_resources(rs, w, h)?;
-            // "Spheres": the current renderer's ball-only style at the van
+            // "Spheres": the current renderer's sphere impostors at the van
             // der Waals radius, for a like-for-like comparison.
             let radii: Vec<f32>;
-            let mut f = frame(scene, r.render_style(), r.mesh_resolution(), Some(scene.current_colors), clear);
-            if r.render_style() == RenderStyle::BallOnly {
+            let mut f = frame(scene, r.render_style(), 0, Some(scene.current_colors), clear);
+            if r.render_style() == RenderStyle::Circles {
                 radii = scene
                     .molecule
                     .atoms

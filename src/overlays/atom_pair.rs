@@ -3,7 +3,7 @@
 use crate::frame_state::RenderFrameState;
 use crate::render_state::with_state_by_type;
 use crate::scene_types::Scene;
-use crate::{vdw_radius, AdditionalRender};
+use crate::{vdw_radius, AdditionalRender, GpuPipeline};
 
 /// Atom pairs to connect, as **0-based** indices into the rendered molecule.
 ///
@@ -21,7 +21,7 @@ impl AtomPairState {
     }
 }
 
-/// Draws a cylinder between each pair in [`AtomPairState`].
+/// Draws a ray-traced cylinder between each pair in [`AtomPairState`].
 #[derive(Clone, Debug)]
 pub struct AtomPairRender {
     color: (f32, f32, f32),
@@ -53,11 +53,15 @@ impl Default for AtomPairRender {
 }
 
 impl AdditionalRender for AtomPairRender {
-    /// One cylinder mesh per pair -- so re-deriving this on every frame the
+    /// One cylinder per pair -- so re-deriving this on every frame the
     /// camera merely moved is real CPU time. Reporting a revision lets the
     /// renderer keep what it has.
     fn revision(&self, frame: &RenderFrameState<'_>) -> Option<u64> {
         frame.overlay_revision::<AtomPairState>()
+    }
+
+    fn gpu_pipeline(&self) -> GpuPipeline {
+        GpuPipeline::CylinderImpostor
     }
 
     fn update_scene(&self, scene: &mut Scene, frame_state: &RenderFrameState<'_>) {
