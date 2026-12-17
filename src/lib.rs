@@ -69,6 +69,7 @@ pub mod presentation;
 pub mod render_state;
 pub mod renderer;
 pub mod scene_types;
+pub mod schematic;
 mod spatial_grid;
 pub mod viewer;
 pub mod viewport;
