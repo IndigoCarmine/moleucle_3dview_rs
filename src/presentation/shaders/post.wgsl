@@ -260,9 +260,9 @@ fn ink(p: vec2<i32>, z: f32, id: u32) -> f32 {
     }
     var rings = array<f32, 3>(1.0, 0.66, 0.33);
     var ring_count = 3;
-    if (width < 2.5) {
+    if (width < 4.0) {
         ring_count = 1;
-    } else if (width < 5.0) {
+    } else if (width < 7.0) {
         ring_count = 2;
         rings[1] = 0.5;
     }

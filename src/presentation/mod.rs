@@ -78,7 +78,9 @@ impl PresentationStyle {
     }
 
     /// The presentation style standing in for one of the interactive
-    /// renderer's styles.
+    /// renderer's styles. (The withdrawn `BallOnly` still names the spheres
+    /// style here; this renderer draws it itself.)
+    #[allow(deprecated)]
     pub fn from_render_style(style: RenderStyle) -> Self {
         match style {
             RenderStyle::BallStick | RenderStyle::Circles => Self::BallAndStick,
@@ -88,6 +90,7 @@ impl PresentationStyle {
     }
 
     /// The interactive renderer's closest style.
+    #[allow(deprecated)]
     pub fn to_render_style(self) -> RenderStyle {
         match self {
             Self::BallAndStick => RenderStyle::BallStick,
@@ -351,10 +354,17 @@ impl PresentationRenderer {
             }
         };
         if glass {
-            // Carbon and hydrogen are clear glass, heteroatoms denser.
+            // Carbon and hydrogen are clear glass, heteroatoms denser. Thin
+            // geometry (balls and sticks) needs denser glass to read at all.
             let el = atom.element.trim();
             let clear = el.eq_ignore_ascii_case("C") || el.eq_ignore_ascii_case("H");
-            c[3] = if clear { 0.14 } else { 0.6 };
+            let thin = self.style != PresentationStyle::Spheres;
+            c[3] = match (clear, thin) {
+                (true, false) => 0.2,
+                (true, true) => 0.42,
+                (false, false) => 0.62,
+                (false, true) => 0.75,
+            };
         }
         c[3] *= frame.molecule_opacity;
         c
@@ -477,6 +487,9 @@ impl PresentationRenderer {
             batch.needs_upload = true;
             batch.scene.clear();
             overlay.update_scene(&mut batch.scene, frame);
+            // This renderer draws overlay meshes and sphere impostors but has
+            // no overlay cylinder pipeline: take the cylinders as meshes.
+            batch.scene.tessellate_cylinder_impostors(12);
             batch.vertices.clear();
             batch.spheres.clear();
             let mut translucent = false;
@@ -739,7 +752,7 @@ impl PresentationRenderer {
                 1.0 / targets.ao_width as f32,
                 1.0 / targets.ao_height as f32,
             ],
-            lin: [r, rn, scale as f32, gpu::AO_DIVISOR as f32],
+            lin: [r, rn, scale as f32, gpu::ao_divisor(scale) as f32],
             ao: [
                 look.ao.radius_nm,
                 look.ao.strength,
@@ -756,7 +769,10 @@ impl PresentationRenderer {
             cue: [
                 z_near + look.depth_cue.start * extent,
                 z_far,
-                look.depth_cue.strength,
+                // A depth cue fades towards the background; with no
+                // background (a transparent export) there is nothing to fade
+                // to, so it is off.
+                look.depth_cue.strength * bg[3],
                 if glass { 1.0 } else { 0.0 },
             ],
             bg: [bgl[0], bgl[1], bgl[2], bg[3]],
@@ -1269,6 +1285,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn render_style_round_trips_through_the_trait() {
         let mut r = PresentationRenderer::new();
         for style in [

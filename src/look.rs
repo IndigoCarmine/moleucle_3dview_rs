@@ -192,7 +192,7 @@ impl Look {
             },
             ao: Ao {
                 strength: 0.9,
-                radius_nm: 0.32,
+                radius_nm: 0.4,
             },
             silhouette: Silhouette {
                 width_px: 1.6,
@@ -232,7 +232,7 @@ impl Look {
             },
             ao: Ao {
                 strength: 0.8,
-                radius_nm: 0.32,
+                radius_nm: 0.4,
             },
             silhouette: Silhouette {
                 width_px: 1.4,
@@ -612,7 +612,7 @@ fn palette_element_color(palette: Palette, element: &str) -> [f32; 4] {
         },
         Palette::Glass => match el {
             Some(El::H) => 0xE6FAFF,
-            Some(El::C) => 0x9FE6EC,
+            Some(El::C) => 0x86D9E3,
             Some(El::N) => 0x4F7DFF,
             Some(El::O) => 0xFF5148,
             Some(El::S) => 0xFFD84A,

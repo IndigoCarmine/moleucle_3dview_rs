@@ -151,6 +151,34 @@ pub struct SphereImpostorInstance {
     pub color: [f32; 4],
 }
 
+/// One ray-traced cylinder: a solid rod of `radius` from `start` to `end`
+/// with flat caps, drawn by the renderer as an impostor (a camera-facing quad
+/// whose fragments intersect the exact cylinder) rather than as a triangle
+/// mesh. Positions and radius are in nanometers.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CylinderImpostorInstance {
+    pub start: [f32; 3],
+    pub radius: f32,
+    pub end: [f32; 3],
+    /// Padding; keeps `color` 16-byte aligned.
+    pub _pad: f32,
+    /// Straight RGBA color; the alpha component drives alpha blending.
+    pub color: [f32; 4],
+}
+
+impl CylinderImpostorInstance {
+    pub fn new(start: Vec3, end: Vec3, radius: f32, color: [f32; 4]) -> Self {
+        Self {
+            start: [start.x, start.y, start.z],
+            radius,
+            end: [end.x, end.y, end.z],
+            _pad: 0.0,
+            color,
+        }
+    }
+}
+
 /// CPU-side geometry an [`crate::AdditionalRender`] contributes to a frame.
 ///
 /// `meshes` holds the distinct shapes and `entities` places, scales and colours
@@ -158,11 +186,20 @@ pub struct SphereImpostorInstance {
 /// small entities. [`Scene::unit_sphere_mesh`] and [`Scene::unit_cylinder_mesh`]
 /// exist to make that the easy path: they generate a unit primitive once per
 /// scene and hand back the same index on every subsequent call.
+///
+/// Spheres and cylinders are better described exactly: `sphere_impostors` and
+/// `cylinder_impostors` are drawn ray-traced (perfectly round at any zoom,
+/// with exact per-pixel depth), which is what
+/// [`crate::AdditionalRender::add_sphere`] and
+/// [`crate::AdditionalRender::add_cylinder`] produce. A renderer that has no
+/// cylinder impostors of its own can call
+/// [`Scene::tessellate_cylinder_impostors`] to get them back as meshes.
 #[derive(Clone, Debug, Default)]
 pub struct Scene {
     pub meshes: Vec<Mesh>,
     pub entities: Vec<Entity>,
     pub sphere_impostors: Vec<SphereImpostorInstance>,
+    pub cylinder_impostors: Vec<CylinderImpostorInstance>,
     /// `(lat, lon) -> meshes` index of the unit spheres generated so far.
     unit_spheres: Vec<((usize, usize), usize)>,
     /// `sides -> meshes` index of the unit cylinders generated so far.
@@ -209,7 +246,82 @@ impl Scene {
         self.meshes.clear();
         self.entities.clear();
         self.sphere_impostors.clear();
+        self.cylinder_impostors.clear();
         self.unit_spheres.clear();
         self.unit_cylinders.clear();
+    }
+
+    /// Append every entry of `cylinder_impostors` to `entities` as a capped
+    /// unit-cylinder mesh with `sides` radial segments, leaving
+    /// `cylinder_impostors` itself untouched.
+    ///
+    /// For renderers that draw overlay meshes but have no cylinder impostor
+    /// pipeline of their own; [`crate::OffscreenRenderer`] never calls it.
+    pub fn tessellate_cylinder_impostors(&mut self, sides: usize) {
+        if self.cylinder_impostors.is_empty() {
+            return;
+        }
+        let mesh = self.unit_cylinder_mesh(sides.max(3));
+        self.entities.reserve(self.cylinder_impostors.len());
+        for cylinder in &self.cylinder_impostors {
+            let start = Vec3::new(cylinder.start[0], cylinder.start[1], cylinder.start[2]);
+            let end = Vec3::new(cylinder.end[0], cylinder.end[1], cylinder.end[2]);
+            let direction = end - start;
+            let length = direction.magnitude();
+            if length < 1e-9 {
+                continue;
+            }
+            let orientation =
+                Quaternion::from_unit_vecs(Vec3::new(0.0, 1.0, 0.0), direction / length);
+            let c = cylinder.color;
+            let mut entity = Entity::new(
+                mesh,
+                (start + end) * 0.5,
+                orientation,
+                1.0,
+                (c[0], c[1], c[2], c[3]),
+                0.2,
+            );
+            entity.scale_partial = Some(Vec3::new(cylinder.radius, length, cylinder.radius));
+            self.entities.push(entity);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cylinder_impostors_tessellate_into_one_shared_mesh() {
+        let mut scene = Scene::default();
+        let red = [1.0, 0.0, 0.0, 1.0];
+        scene.cylinder_impostors.push(CylinderImpostorInstance::new(
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 2.0),
+            0.1,
+            red,
+        ));
+        scene.cylinder_impostors.push(CylinderImpostorInstance::new(
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 3.0, 0.0),
+            0.2,
+            red,
+        ));
+        // A zero-length cylinder has no axis and is skipped.
+        scene.cylinder_impostors.push(CylinderImpostorInstance::new(
+            Vec3::new(5.0, 5.0, 5.0),
+            Vec3::new(5.0, 5.0, 5.0),
+            0.2,
+            red,
+        ));
+        scene.tessellate_cylinder_impostors(10);
+
+        assert_eq!(scene.meshes.len(), 1);
+        assert_eq!(scene.entities.len(), 2);
+        assert_eq!(scene.cylinder_impostors.len(), 3, "the impostors stay");
+        let second = &scene.entities[1];
+        assert_eq!(second.scale_partial, Some(Vec3::new(0.2, 3.0, 0.2)));
+        assert!((second.position - Vec3::new(1.0, 1.5, 0.0)).magnitude() < 1e-6);
     }
 }
