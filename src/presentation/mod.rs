@@ -354,10 +354,17 @@ impl PresentationRenderer {
             }
         };
         if glass {
-            // Carbon and hydrogen are clear glass, heteroatoms denser.
+            // Carbon and hydrogen are clear glass, heteroatoms denser. Thin
+            // geometry (balls and sticks) needs denser glass to read at all.
             let el = atom.element.trim();
             let clear = el.eq_ignore_ascii_case("C") || el.eq_ignore_ascii_case("H");
-            c[3] = if clear { 0.14 } else { 0.6 };
+            let thin = self.style != PresentationStyle::Spheres;
+            c[3] = match (clear, thin) {
+                (true, false) => 0.2,
+                (true, true) => 0.42,
+                (false, false) => 0.62,
+                (false, true) => 0.75,
+            };
         }
         c[3] *= frame.molecule_opacity;
         c
@@ -762,7 +769,10 @@ impl PresentationRenderer {
             cue: [
                 z_near + look.depth_cue.start * extent,
                 z_far,
-                look.depth_cue.strength,
+                // A depth cue fades towards the background; with no
+                // background (a transparent export) there is nothing to fade
+                // to, so it is off.
+                look.depth_cue.strength * bg[3],
                 if glass { 1.0 } else { 0.0 },
             ],
             bg: [bgl[0], bgl[1], bgl[2], bg[3]],

@@ -168,7 +168,61 @@ fn transparent_background_keeps_alpha_for_every_look() {
         if look.material != moleucle_3dview_rs::Material::Glass {
             assert_eq!(centre[3], 255, "{}: an opaque atom is opaque", look.name);
         }
+        // Premultiplied everywhere: no colour where there is no coverage,
+        // which is what a background-coloured fringe would look like.
+        for px in image.as_chunks::<4>().0 {
+            for c in &px[..3] {
+                assert!(*c <= px[3], "{}: premultiplied pixel {px:?}", look.name);
+            }
+        }
     }
+}
+
+#[test]
+fn transparent_edges_have_no_dark_or_background_fringe() {
+    let Some(state) = render_state() else {
+        return;
+    };
+    // A light matte look with no ink line and no backdrop shadow: every
+    // partially covered edge pixel must keep the sphere's own light colour
+    // once un-premultiplied, not fade to black.
+    let mut look = Look::porcelain();
+    look.backdrop_shadow.strength = 0.0;
+    let molecule = atoms(&[Vec3::new(0.0, 0.0, 0.0)]);
+    let image = render(&state, look, &molecule, [0.0, 0.0, 0.0, 0.0]);
+    let mut edge_pixels = 0;
+    for px in image.as_chunks::<4>().0 {
+        let a = px[3];
+        if a == 0 || a == 255 {
+            continue;
+        }
+        edge_pixels += 1;
+        let straight = (px[0] as f32 + px[1] as f32 + px[2] as f32) / 3.0 * 255.0 / a as f32;
+        assert!(straight > 90.0, "dark fringe: {px:?} -> {straight}");
+    }
+    assert!(edge_pixels > 20, "the silhouette is antialiased in alpha ({edge_pixels})");
+}
+
+#[test]
+fn the_depth_cue_does_not_fade_a_transparent_export() {
+    let Some(state) = render_state() else {
+        return;
+    };
+    // Two identical spheres at very different depths. On an opaque
+    // background the far one fades towards it; with no background it must
+    // not darken (there is nothing to fade to).
+    let molecule = atoms(&[Vec3::new(-0.9, 0.0, -2.0), Vec3::new(0.9, 0.0, 2.0)]);
+    let mut look = Look::stage();
+    look.ao.strength = 0.0;
+    look.silhouette.width_px = 0.0;
+    let near = project(Vec3::new(-0.9, 0.0, -2.0 - R));
+    let far = project(Vec3::new(0.9, 0.0, 2.0 - R));
+    let opaque = render(&state, look, &molecule, [0.0, 0.0, 0.0, 1.0]);
+    let clear = render(&state, look, &molecule, [0.0, 0.0, 0.0, 0.0]);
+    let ratio = |img: &[u8]| luma(img, far.0, far.1) / luma(img, near.0, near.1).max(1.0);
+    assert!(ratio(&opaque) < 0.85, "the cue fades the far sphere on screen");
+    assert!(ratio(&clear) > 0.9, "but not in a transparent export ({})", ratio(&clear));
+    assert_eq!(pixel(&clear, far.0, far.1)[3], 255);
 }
 
 #[test]

@@ -117,7 +117,7 @@ fn shade(albedo: vec4<f32>, n_w: vec3<f32>, v_w: vec3<f32>, mat: u32) -> vec4<f3
         // Dense (coloured) atoms glow a little from inside.
         let glow = base * 0.45 * smoothstep(0.3, 0.6, albedo.a);
         let body = base * (0.45 * hemi + 0.5 * g.key.w * max(ndl, 0.0)) + glow;
-        let rim = g.rim.x * fres * mix(base, vec3<f32>(1.0), 0.45);
+        let rim = g.rim.x * fres * mix(base, vec3<f32>(1.0), 0.2);
         let spec = g.ambient.z * pow(ndh, g.ambient.w);
         let col = body + rim + vec3<f32>(spec);
         return vec4<f32>(col, max(a, min(spec * 0.6, 1.0)));
