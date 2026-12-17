@@ -60,11 +60,14 @@ pub mod camera;
 mod frustum;
 pub mod frame_state;
 pub mod lighting;
+pub mod look;
 pub mod molecule;
 pub mod offscreen_renderer;
 pub mod overlays;
 pub mod periodic;
+pub mod presentation;
 pub mod render_state;
+pub mod renderer;
 pub mod scene_types;
 mod spatial_grid;
 pub mod viewer;
@@ -89,6 +92,9 @@ pub use render_state::{
     get_state_clone_by_type, new_shared_states, set_state_by_type, with_state_by_type,
     with_state_mut_by_type, SharedRenderStates,
 };
+pub use look::{Look, Material, Theme};
+pub use presentation::{PresentationRenderer, PresentationStyle};
+pub use renderer::MoleculeRenderer;
 pub use scene_types::{Entity, Mesh, Scene};
 pub use viewer::{default_color_fn, ColorFn, MoleculeViewer};
 pub use viewport::{

@@ -1,0 +1,7 @@
+# bta_monomer.mol2 stacking axis (Angstrom). normal points to the face the C=O groups tilt toward.
+centroid 0.000000 0.000000 0.000000
+normal 0.000000 0.000000 1.000000
+# copy k: rotate k*60 deg*rotation_sign (right-handed about normal) through centroid, then translate k*3.5 A along normal
+rotation_sign 1
+spacing 3.5
+twist_deg 60
