@@ -174,6 +174,8 @@ fn glycerolipid() -> Molecule {
 
 /// Eigenvector of the smallest eigenvalue of the heavy atoms' covariance:
 /// the normal of the molecule's best plane (Jacobi on the 3×3).
+// Jacobi rotations on a 3x3 matrix read best with explicit indices.
+#[allow(clippy::needless_range_loop)]
 fn plane_normal(mol: &Molecule) -> Vec3 {
     let pts: Vec<Vec3> = mol
         .atoms
@@ -328,8 +330,8 @@ fn render_to_rgba<R: MoleculeRenderer>(
                 }
             }
             let a = acc[3] / n;
-            for c in 0..3 {
-                let straight = if a > 0.0 { acc[c] / n * 255.0 / a } else { 0.0 };
+            for &sum in &acc[..3] {
+                let straight = if a > 0.0 { sum / n * 255.0 / a } else { 0.0 };
                 rgba.push(straight.round().clamp(0.0, 255.0) as u8);
             }
             rgba.push(a.round().clamp(0.0, 255.0) as u8);

@@ -748,7 +748,7 @@ impl Skeleton {
         // --- Functional-group carbons (carbonyl, nitrile, imine). ----------
         let is_hetero = |i: usize| !matches!(p.elems[i], Elem::H | Elem::C);
         let mut polar_carbon = vec![false; n];
-        for i in 0..n {
+        for (i, polar) in polar_carbon.iter_mut().enumerate() {
             if p.elems[i] != Elem::C || p.ring_atom[i] {
                 continue;
             }
@@ -766,7 +766,7 @@ impl Skeleton {
                     _ => false,
                 };
                 if hit {
-                    polar_carbon[i] = true;
+                    *polar = true;
                     break;
                 }
             }
@@ -1020,7 +1020,7 @@ impl Skeleton {
                         for i in 0..k {
                             let a = p.pos(ring[i] as usize) - centre;
                             let b = p.pos(ring[(i + 1) % k] as usize) - centre;
-                            normal = normal + a.cross(b);
+                            normal += a.cross(b);
                         }
                         let flat = |v: usize| -> Vec3 {
                             let q = p.pos(v);
@@ -1053,8 +1053,8 @@ impl Skeleton {
             }
         }
 
-        for i in 0..n {
-            if ring_marker[i] && params.mark_ring_heteroatoms {
+        for (i, &marked) in ring_marker.iter().enumerate() {
+            if marked && params.mark_ring_heteroatoms {
                 let unit = sk.unit_of_atom[i];
                 sk.push(
                     Shape::Blob { center: p.pos(i) },
@@ -1157,9 +1157,9 @@ impl Skeleton {
         let multi_bfs = |sk: &Skeleton, is_source: &dyn Fn(usize) -> bool| -> Vec<u32> {
             let mut dist = vec![NONE; n];
             let mut q: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
-            for i in 0..n {
+            for (i, d) in dist.iter_mut().enumerate() {
                 if aliphatic_chain(sk, i) && is_source(i) {
-                    dist[i] = 0;
+                    *d = 0;
                     q.push_back(i as u32);
                 }
             }
@@ -1227,8 +1227,8 @@ impl Skeleton {
                     }
                 }
             }
-            for k in 0..order.len() {
-                let v = order[k] as usize;
+            for &v in &order {
+                let v = v as usize;
                 if parent[v] != NONE && best_child[parent[v] as usize] == v as u32 {
                     continue; // continues its parent's path
                 }
@@ -1817,7 +1817,7 @@ mod tests {
         let (ring, ring_bonds) = benzene_atoms(false);
         let off = atoms.len();
         atoms.extend(ring.into_iter().map(|mut a| {
-            a.position = a.position + Vec3::new(-0.40, 0.0, 0.0);
+            a.position += Vec3::new(-0.40, 0.0, 0.0);
             a
         }));
         bonds.extend(

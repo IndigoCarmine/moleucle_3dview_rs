@@ -108,7 +108,7 @@ fn render<R: MoleculeRenderer>(
 }
 
 fn pixels(rgba: &[u8]) -> impl Iterator<Item = &[u8]> {
-    rgba.chunks_exact(4)
+    rgba.as_chunks::<4>().0.iter().map(|p| p.as_slice())
 }
 
 fn is_background(px: &[u8]) -> bool {
@@ -232,8 +232,8 @@ fn works_inside_the_generic_viewport() {
         )
         .expect("export");
     assert_eq!((image.width, image.height), (120, 90));
-    assert!(image.rgba.chunks_exact(4).any(is_teal));
-    assert!(image.rgba.chunks_exact(4).any(is_background));
+    assert!(pixels(&image.rgba).any(is_teal));
+    assert!(pixels(&image.rgba).any(is_background));
 }
 
 /// The ring centre is empty in the stroke modes and filled by the plate.
@@ -283,14 +283,12 @@ fn export_image_is_transparent_whatever_the_clear_colour() {
     for (x, y) in [(0, 0), (199, 0), (0, 199), (199, 199)] {
         assert_eq!(px(x, y)[3], 0, "corner ({x},{y})");
     }
-    let opaque: Vec<&[u8]> = image.rgba.chunks_exact(4).filter(|p| p[3] == 255).collect();
+    let opaque: Vec<&[u8]> = pixels(&image.rgba).filter(|p| p[3] == 255).collect();
     assert!(opaque.len() > 200);
     assert!(opaque.iter().any(|p| is_teal(p)));
     // Straight alpha: half-covered edge pixels keep the stroke colour
     // instead of fading towards black.
-    let edges: Vec<&[u8]> = image
-        .rgba
-        .chunks_exact(4)
+    let edges: Vec<&[u8]> = pixels(&image.rgba)
         .filter(|p| p[3] > 40 && p[3] < 215)
         .collect();
     assert!(!edges.is_empty());
@@ -389,13 +387,13 @@ fn dark_palette_on_screen_and_exported() {
     );
     // Bright teal (#52ABA5-ish, shaded): green and blue well above red.
     let bright_teal = |p: &[u8]| p[3] == 255 && p[1] > 120 && p[2] > 110 && p[0] < 110;
-    assert!(image.chunks_exact(4).any(bright_teal));
+    assert!(pixels(&image).any(bright_teal));
 
     let export = renderer
         .export_image(&state, &frame(&mol, &camera, WHITE), 160, 160)
         .expect("export");
     assert_eq!(export.rgba[3], 0, "export corner must be transparent");
-    assert!(export.rgba.chunks_exact(4).any(bright_teal));
+    assert!(pixels(&export.rgba).any(bright_teal));
 }
 
 /// A red rod below the molecule, added the way the built-in overlays add

@@ -968,8 +968,9 @@ fn invert4(m: &[f32; 16]) -> Option<[f32; 16]> {
             if r != col {
                 let f = a[r][col];
                 if f != 0.0 {
-                    for c in 0..8 {
-                        a[r][c] -= f * a[col][c];
+                    let pivot_row = a[col];
+                    for (x, p) in a[r].iter_mut().zip(pivot_row) {
+                        *x -= f * p;
                     }
                 }
             }
