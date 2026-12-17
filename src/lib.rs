@@ -96,6 +96,7 @@ pub use render_state::{
 pub use look::{Look, Material, Theme};
 pub use presentation::{PresentationRenderer, PresentationStyle};
 pub use renderer::MoleculeRenderer;
+pub use schematic::{SchematicRenderer, SchematicStyle};
 pub use scene_types::{Entity, Mesh, Scene};
 pub use viewer::{default_color_fn, ColorFn, MoleculeViewer};
 pub use viewport::{
