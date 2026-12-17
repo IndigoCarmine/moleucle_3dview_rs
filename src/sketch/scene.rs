@@ -61,7 +61,9 @@ fn seed(index: usize, image: usize, salt: u32) -> u32 {
     h
 }
 
-/// The sphere radius of an atom for `render_style`.
+/// The sphere radius of an atom for `render_style`. The withdrawn
+/// `BallOnly` still means space filling here.
+#[allow(deprecated)]
 pub(crate) fn atom_radius(render_style: RenderStyle, element: &str) -> f32 {
     match render_style {
         RenderStyle::BallOnly => vdw_radius(element),
@@ -71,6 +73,7 @@ pub(crate) fn atom_radius(render_style: RenderStyle, element: &str) -> f32 {
     }
 }
 
+#[allow(deprecated)]
 fn bond_radius(render_style: RenderStyle) -> Option<f32> {
     match render_style {
         RenderStyle::BallStick => Some(default_ball_stick_bond_radius()),

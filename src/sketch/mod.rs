@@ -252,6 +252,8 @@ impl SketchRenderer {
         Self::with_style(SketchStyle::default())
     }
 
+    // Space filling by default: the withdrawn `BallOnly` still names it here.
+    #[allow(deprecated)]
     pub fn with_style(style: SketchStyle) -> Self {
         Self {
             style,
@@ -483,6 +485,9 @@ impl SketchRenderer {
         for render in &self.additional_renders {
             self.overlay_scene.clear();
             render.update_scene(&mut self.overlay_scene, frame);
+            // Rods from `add_cylinder` (selection, atom pairs, cell edges,
+            // axes) arrive as cylinder impostors; draw them as triangles.
+            self.overlay_scene.tessellate_cylinder_impostors(12);
             let images: Vec<lin_alg::f32::Vec3> = match frame.periodic_images {
                 Some(images) => images.translations().collect(),
                 None => vec![lin_alg::f32::Vec3::new_zero()],
@@ -885,6 +890,8 @@ impl MoleculeRenderer for SketchRenderer {
 
     /// `Circles` (half-van-der-Waals spheres), `BallOnly` (space filling) and
     /// `BallStick` draw as themselves; `Wireframe` is drawn as licorice.
+    /// (`BallOnly` is withdrawn from the `OffscreenRenderer`, which draws it
+    /// as `Circles`; this renderer still draws it itself.)
     fn set_render_style(&mut self, render_style: RenderStyle) {
         self.render_style = render_style;
     }

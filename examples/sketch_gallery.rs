@@ -142,6 +142,8 @@ impl Representation {
         }
     }
 
+    // The SketchRenderer still draws the withdrawn BallOnly as space filling.
+    #[allow(deprecated)]
     fn render_style(self) -> RenderStyle {
         match self {
             Representation::Balls | Representation::SpaceFilling => RenderStyle::BallOnly,

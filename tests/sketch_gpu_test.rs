@@ -7,6 +7,10 @@
 //! Needs a wgpu adapter (a software one will do). Without one each test
 //! prints why and passes without checking anything.
 
+// `RenderStyle::BallOnly` is withdrawn from the OffscreenRenderer, but the
+// SketchRenderer still draws it (space filling), so these tests cover it.
+#![allow(deprecated)]
+
 use egui_wgpu::wgpu;
 use lin_alg::f32::Vec3;
 use moleucle_3dview_rs::camera::Camera;
@@ -441,6 +445,38 @@ fn overlays_are_drawn_over_the_sketch() {
             "{rs:?}: centre is {p:?}"
         );
     }
+}
+
+/// A red rod through the centre, added the way the built-in overlays add
+/// theirs (`AdditionalRender::add_cylinder`, i.e. `Scene::cylinder_impostors`).
+struct RedRod;
+
+impl AdditionalRender for RedRod {
+    fn update_scene(&self, scene: &mut Scene, _frame: &RenderFrameState<'_>) {
+        self.add_cylinder(
+            scene,
+            Vec3::new(-1.5, 0.0, -2.5),
+            Vec3::new(1.5, 0.0, -2.5),
+            0.3,
+            (1.0, 0.0, 0.0, 1.0),
+        );
+    }
+}
+
+#[test]
+fn overlay_cylinders_are_drawn_over_the_sketch() {
+    let Some(state) = render_state() else { return };
+    let molecule = one_atom();
+    let radii = [2.0f32];
+    let mut renderer = SketchRenderer::new();
+    renderer.add_additional_render(Box::new(RedRod));
+    let image = render(
+        &state,
+        &mut renderer,
+        &frame(&molecule, &camera(), RenderStyle::Circles, Some(&radii), [1.0; 4]),
+    );
+    let p = px(&image, SIZE / 2, SIZE / 2);
+    assert!(p[0] > 150 && p[1] < 80 && p[2] < 80, "centre is {p:?}");
 }
 
 /// Straight-alpha RGBA composited over white, summed over the channels.
