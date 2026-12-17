@@ -8,7 +8,7 @@
 //! anything, like `outline_gpu_test.rs`.
 
 use lin_alg::f32::Vec3;
-use moleucle_3dview_rs::schematic::{SchematicRenderer, SchematicStyle};
+use moleucle_3dview_rs::schematic::{RingMode, SchematicRenderer, SchematicStyle};
 use moleucle_3dview_rs::{
     default_color_fn, Atom, Bond, Camera, Element, ImageExportRequest, InteractiveMoleculeViewport,
     Molecule, MoleculeRenderer, OrbitalCamera, RenderFrameState, RenderStyle,
@@ -234,4 +234,32 @@ fn works_inside_the_generic_viewport() {
     assert_eq!((image.width, image.height), (120, 90));
     assert!(image.rgba.chunks_exact(4).any(is_teal));
     assert!(image.rgba.chunks_exact(4).any(is_background));
+}
+
+/// The ring centre is empty in the stroke modes and filled by the plate.
+#[test]
+fn plate_mode_fills_the_ring_centre() {
+    let Some(state) = render_state() else { return };
+    let mol = phenylhexane();
+    let mut camera = camera_for(&mol);
+    // Centre the benzene ring in the view.
+    camera.center = Vec3::new_zero();
+    let mut renderer = SchematicRenderer::new();
+    let centre = |image: &[u8]| -> Vec<u8> {
+        let i = (((SIZE / 2) * SIZE + SIZE / 2) * 4) as usize;
+        image[i..i + 4].to_vec()
+    };
+    for (mode, filled) in [
+        (RingMode::Pairs, false),
+        (RingMode::Loop, false),
+        (RingMode::Plate, true),
+    ] {
+        let mut style = SchematicStyle::default();
+        style.skeleton.ring_mode = mode;
+        renderer.set_style(style);
+        let image = render(&state, &mut renderer, &frame(&mol, &camera, WHITE));
+        let px = centre(&image);
+        assert_eq!(is_teal(&px), filled, "{mode:?}: centre pixel {px:?}");
+        assert_eq!(is_background(&px), !filled, "{mode:?}: centre pixel {px:?}");
+    }
 }

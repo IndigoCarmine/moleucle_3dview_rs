@@ -9,7 +9,7 @@ use egui_wgpu::wgpu;
 use lin_alg::f32::Vec3;
 use wgpu::util::DeviceExt;
 
-use super::skeleton::{PartClass, Shape, Skeleton};
+use super::skeleton::{Primitive, Shape, Skeleton};
 use super::style::{srgb3_to_linear, HueFamily, SchematicStyle, UnitColoring, UNIT_BASES};
 use crate::additional_render::AdditionalRender;
 use crate::frame_state::RenderFrameState;
@@ -34,8 +34,22 @@ const MAX_INTERNAL_PIXELS: u64 = 64 * 1024 * 1024;
 pub struct CapsuleInstance {
     /// xyz: end a, w: radius.
     pub a_radius: [f32; 4],
-    /// xyz: end b, w: unused.
+    /// xyz: end b, w: minimum halo push-back (nm) for multi-piece strokes,
+    /// `0` for the default.
     pub b_pad: [f32; 4],
+    /// Linear RGB and alpha.
+    pub color: [f32; 4],
+}
+
+/// One ring-plate triangle as the GPU sees it: the triangle `p0 p1 p2`
+/// thickened by `radius` on both sides of its plane.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SlabInstance {
+    /// xyz: corner 0, w: half thickness.
+    pub p0_radius: [f32; 4],
+    pub p1: [f32; 4],
+    pub p2: [f32; 4],
     /// Linear RGB and alpha.
     pub color: [f32; 4],
 }
@@ -60,6 +74,7 @@ struct CompositeUniforms {
 
 struct Gpu {
     body: wgpu::RenderPipeline,
+    slab: wgpu::RenderPipeline,
     halo: wgpu::RenderPipeline,
     overlay: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
@@ -87,11 +102,11 @@ struct InstanceBuffer {
 }
 
 impl InstanceBuffer {
-    fn upload(
+    fn upload<T: bytemuck::Pod>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        data: &[CapsuleInstance],
+        data: &[T],
         label: &str,
     ) {
         self.count = data.len() as u32;
@@ -99,7 +114,11 @@ impl InstanceBuffer {
             return;
         }
         let bytes: &[u8] = bytemuck::cast_slice(data);
-        if let Some(buffer) = self.buffer.as_ref().filter(|_| bytes.len() <= self.capacity) {
+        if let Some(buffer) = self
+            .buffer
+            .as_ref()
+            .filter(|_| bytes.len() <= self.capacity)
+        {
             queue.write_buffer(buffer, 0, bytes);
             return;
         }
@@ -175,7 +194,9 @@ pub struct SchematicRenderer {
     cache_key: Option<CacheKey>,
     skeleton: Skeleton,
     instances: Vec<CapsuleInstance>,
+    slab_instances: Vec<SlabInstance>,
     instance_buffer: InstanceBuffer,
+    slab_buffer: InstanceBuffer,
     overlay_buffer: InstanceBuffer,
 }
 
@@ -208,7 +229,9 @@ impl SchematicRenderer {
             cache_key: None,
             skeleton: Skeleton::default(),
             instances: Vec::new(),
+            slab_instances: Vec::new(),
             instance_buffer: InstanceBuffer::default(),
+            slab_buffer: InstanceBuffer::default(),
             overlay_buffer: InstanceBuffer::default(),
         }
     }
@@ -431,6 +454,7 @@ impl SchematicRenderer {
         let Some(mol) = frame.molecule else {
             self.skeleton = Skeleton::default();
             self.instances.clear();
+            self.slab_instances.clear();
             return;
         };
         if skeleton_stale {
@@ -438,6 +462,7 @@ impl SchematicRenderer {
         }
         build_instances(
             &mut self.instances,
+            &mut self.slab_instances,
             &self.skeleton,
             &self.style,
             frame,
@@ -516,6 +541,12 @@ impl SchematicRenderer {
         let queue = &render_state.queue;
         self.instance_buffer
             .upload(device, queue, &self.instances, "schematic-instances");
+        self.slab_buffer.upload(
+            device,
+            queue,
+            &self.slab_instances,
+            "schematic-slab-instances",
+        );
         self.overlay_buffer.upload(
             device,
             queue,
@@ -615,6 +646,13 @@ impl SchematicRenderer {
                         pass.draw(0..36, 0..count);
                     }
                     pass.set_pipeline(&gpu.body);
+                    pass.draw(0..36, 0..count);
+                }
+            }
+            if let (Some(buffer), count) = (&self.slab_buffer.buffer, self.slab_buffer.count) {
+                if count > 0 {
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.set_pipeline(&gpu.slab);
                     pass.draw(0..36, 0..count);
                 }
             }
@@ -732,12 +770,14 @@ impl SchematicRenderer {
 /// Fill `out` with one instance per visible primitive per periodic image.
 fn build_instances(
     out: &mut Vec<CapsuleInstance>,
+    slabs: &mut Vec<SlabInstance>,
     skeleton: &Skeleton,
     style: &SchematicStyle,
     frame: &RenderFrameState<'_>,
     images: &[Vec3],
 ) {
     out.clear();
+    slabs.clear();
     out.reserve(skeleton.primitives.len() * images.len());
     let atom_colors = match style.unit_coloring {
         UnitColoring::AtomColors => frame.atom_colors,
@@ -749,6 +789,30 @@ fn build_instances(
             .map(|b| HueFamily::from_base(*b))
             .collect(),
         _ => Vec::new(),
+    };
+
+    // A stroke drawn as several pieces (a bent ring stroke, a ring loop)
+    // must not be cut by its own halos where it turns away from the viewer:
+    // each piece's halo is pushed back at least by the stroke's extent,
+    // capped so a large ring system still separates from what lies behind.
+    let mut stroke_box: std::collections::HashMap<u32, (Vec3, Vec3, u32)> =
+        std::collections::HashMap::new();
+    for prim in skeleton.primitives.iter().filter(|p| p.is_capsule()) {
+        let (a, b) = prim.endpoints();
+        let entry = stroke_box.entry(prim.stroke).or_insert((a, a, 0));
+        for q in [a, b] {
+            entry.0 = Vec3::new(entry.0.x.min(q.x), entry.0.y.min(q.y), entry.0.z.min(q.z));
+            entry.1 = Vec3::new(entry.1.x.max(q.x), entry.1.y.max(q.y), entry.1.z.max(q.z));
+        }
+        entry.2 += 1;
+    }
+    let halo_back = |prim: &Primitive| -> f32 {
+        match stroke_box.get(&prim.stroke) {
+            Some(&(lo, hi, pieces)) if pieces > 1 => {
+                ((hi - lo).magnitude() + 2.0 * prim.radius).min(MAX_STROKE_HALO_BACK)
+            }
+            _ => 0.0,
+        }
     };
 
     for prim in &skeleton.primitives {
@@ -787,26 +851,33 @@ fn build_instances(
         let (a, b) = match prim.shape {
             Shape::Capsule { a, b } => (a, b),
             Shape::Blob { center } => (center, center),
+            Shape::Slab { a, b, c } => {
+                for t in images {
+                    let (a, b, c) = (a + *t, b + *t, c + *t);
+                    slabs.push(SlabInstance {
+                        p0_radius: [a.x, a.y, a.z, prim.radius],
+                        p1: [b.x, b.y, b.z, 0.0],
+                        p2: [c.x, c.y, c.z, 0.0],
+                        color,
+                    });
+                }
+                continue;
+            }
         };
+        let back = halo_back(prim);
         for t in images {
             let (a, b) = (a + *t, b + *t);
             out.push(CapsuleInstance {
                 a_radius: [a.x, a.y, a.z, prim.radius],
-                b_pad: [
-                    b.x,
-                    b.y,
-                    b.z,
-                    if prim.class == PartClass::Polar {
-                        1.0
-                    } else {
-                        0.0
-                    },
-                ],
+                b_pad: [b.x, b.y, b.z, back],
                 color,
             });
         }
     }
 }
+
+/// Upper bound (nm) on how far a multi-piece stroke pushes its halos back.
+const MAX_STROKE_HALO_BACK: f32 = 0.45;
 
 const IDENTITY: [f32; 16] = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
@@ -952,6 +1023,48 @@ fn create_gpu(device: &wgpu::Device) -> Gpu {
             })
         };
     let body = capsule_pipeline("schematic-body", "vs_body", "fs_body", None, true);
+    let slab_attributes =
+        wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
+    let slab = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("schematic-slab"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_slab"),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<SlabInstance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &slab_attributes,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_slab"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: SCENE_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(CULL),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
     let halo = capsule_pipeline("schematic-halo", "vs_halo", "fs_halo", None, true);
     let overlay = capsule_pipeline(
         "schematic-overlay",
@@ -1032,6 +1145,7 @@ fn create_gpu(device: &wgpu::Device) -> Gpu {
 
     Gpu {
         body,
+        slab,
         halo,
         overlay,
         composite,
@@ -1161,10 +1275,10 @@ mod tests {
         let capsule = validate("capsule.wgsl", CAPSULE_SHADER);
         let vs = entry_points(&capsule, naga::ShaderStage::Vertex);
         let fs = entry_points(&capsule, naga::ShaderStage::Fragment);
-        for name in ["vs_body", "vs_halo"] {
+        for name in ["vs_body", "vs_halo", "vs_slab"] {
             assert!(vs.contains(&name), "{vs:?}");
         }
-        for name in ["fs_body", "fs_halo"] {
+        for name in ["fs_body", "fs_halo", "fs_slab"] {
             assert!(fs.contains(&name), "{fs:?}");
         }
         let composite = validate("composite.wgsl", COMPOSITE_SHADER);
@@ -1191,5 +1305,6 @@ mod tests {
             std::mem::size_of::<CompositeUniforms>()
         );
         assert_eq!(std::mem::size_of::<CapsuleInstance>(), 48);
+        assert_eq!(std::mem::size_of::<SlabInstance>(), 64);
     }
 }

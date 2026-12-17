@@ -19,11 +19,18 @@ use std::path::{Path, PathBuf};
 use egui_wgpu::wgpu;
 use lin_alg::f32::Vec3;
 use moleucle_3dview_rs::schematic::style::UNIT_BASES;
-use moleucle_3dview_rs::schematic::{SchematicRenderer, SchematicStyle, UnitColoring};
+use moleucle_3dview_rs::schematic::{RingMode, SchematicRenderer, SchematicStyle, UnitColoring};
 use moleucle_3dview_rs::{
     default_color_fn, Atom, Bond, Camera, Element, Molecule, MoleculeRenderer, OffscreenRenderer,
     OrbitalCamera, Outline, RenderFrameState, RenderStyle,
 };
+
+/// The ring segmentations, with the names used in file names and the UI.
+const RING_MODES: [(RingMode, &str); 3] = [
+    (RingMode::Pairs, "pairs"),
+    (RingMode::Loop, "loop"),
+    (RingMode::Plate, "plate"),
+];
 
 const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 const TRANSPARENT: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
@@ -404,6 +411,24 @@ fn export(dir: &Path, size: u32, ss: u32, only: Option<&str>) -> Result<(), Stri
         ));
         schematic.set_outline(None);
 
+        // Every ring mode, face-on.
+        for (mode, label) in RING_MODES {
+            let mut style = SchematicStyle::default();
+            style.skeleton.ring_mode = mode;
+            schematic.set_style(style);
+            let frame = frame_state(mol, &face, WHITE, None, revision);
+            shots.push((
+                format!("ring_{label}"),
+                render_to_rgba(&mut schematic, &rs, &frame, size, size)?,
+            ));
+            let frame = frame_state(mol, &tilted, WHITE, None, revision);
+            shots.push((
+                format!("ring_{label}_3d"),
+                render_to_rgba(&mut schematic, &rs, &frame, size, size)?,
+            ));
+        }
+        schematic.set_style(SchematicStyle::default());
+
         let frame = frame_state(mol, &face, WHITE, None, revision);
         shots.push((
             "offscreen".into(),
@@ -483,11 +508,17 @@ impl GalleryApp {
         ui.add(egui::Slider::new(&mut s.halo_px, 0.0..=6.0).text("gap halo px"));
         ui.add(egui::Slider::new(&mut s.shading, 0.0..=1.0).text("shading"));
         ui.add(egui::Slider::new(&mut s.skeleton.gap, 0.0..=0.06).text("gap (nm)"));
+        ui.horizontal(|ui| {
+            ui.label("Rings:");
+            for (mode, label) in RING_MODES {
+                ui.selectable_value(&mut s.skeleton.ring_mode, mode, label);
+            }
+        });
         ui.add(
-            egui::Slider::new(&mut s.skeleton.aliphatic_radius, 0.02..=0.09).text("chain radius"),
+            egui::Slider::new(&mut s.skeleton.stroke_radius, 0.02..=0.09)
+                .text("stroke radius (nm)"),
         );
-        ui.add(egui::Slider::new(&mut s.skeleton.ring_radius, 0.02..=0.07).text("ring radius"));
-        ui.add(egui::Slider::new(&mut s.skeleton.polar_radius, 0.03..=0.1).text("polar radius"));
+        ui.add(egui::Slider::new(&mut s.skeleton.polar_scale, 1.0..=2.0).text("polar × stroke"));
         ui.add(egui::Slider::new(&mut s.skeleton.atoms_per_bead, 1..=5).text("atoms / capsule"));
         ui.horizontal(|ui| {
             ui.label("Units:");
