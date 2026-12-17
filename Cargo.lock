@@ -995,6 +995,7 @@ dependencies = [
  "egui-wgpu",
  "lin_alg",
  "naga",
+ "png",
  "pollster",
  "tempfile",
 ]
