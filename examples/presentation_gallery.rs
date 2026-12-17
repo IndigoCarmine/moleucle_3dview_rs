@@ -14,9 +14,13 @@
 //! - "All looks": every preset side by side.
 //! - "Single": one large view of the picked look (or the current renderer).
 //!
+//! Every PNG export (the button and `--export`) has a transparent
+//! background; the on-screen views keep their backgrounds.
+//!
 //! `--export` renders every molecule × style × look (plus the current
-//! renderer on white and black) to PNGs and a contact sheet per molecule and
-//! style, without opening a window. `--bench` prints frame times.
+//! renderer) to PNGs without opening a window, and for checking writes
+//! `check_white_*` / `check_black_*` sheets: the transparent exports
+//! composited over white and over black. `--bench` prints frame times.
 
 use eframe::egui;
 use egui_wgpu::wgpu;
@@ -539,8 +543,8 @@ fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
     writer.write_image_data(rgba).map_err(|e| e.to_string())
 }
 
-/// Render `kind` at `w`×`h` × `scale` at full quality and return straight
-/// RGBA. The current renderer is additionally supersampled 2× on the CPU (as
+/// Render `kind` at `w`×`h` × `scale` at full quality, always on a
+/// transparent background, and return straight RGBA. The current renderer is additionally supersampled 2× on the CPU (as
 /// the app's export does); the presentation renderer supersamples itself.
 fn export_view(
     rs: &egui_wgpu::RenderState,
@@ -551,6 +555,11 @@ fn export_view(
     h: u32,
     scale: u32,
 ) -> Result<(u32, u32, Vec<u8>), String> {
+    // Exports never carry a background.
+    let scene = &Scene {
+        transparent: true,
+        ..*scene
+    };
     let (ew, eh) = (w * scale, h * scale);
     match kind {
         ViewKind::Current { white } => {
@@ -639,7 +648,7 @@ fn headless_export(dir: &Path, w: u32, h: u32, only: Option<String>) -> Result<(
                     camera: &camera,
                     current_colors: &current_colors,
                     look_colors: &look_colors,
-                    transparent: false,
+                    transparent: true,
                 };
                 let tag = format!(
                     "{}_{}_{}",
@@ -653,53 +662,57 @@ fn headless_export(dir: &Path, w: u32, h: u32, only: Option<String>) -> Result<(
                     write_png(&dir.join(format!("{tag}_{}.png", kind.file_tag())), iw, ih, &px)?;
                     images.push((kind, px));
                 }
-                // Contact sheet at half size.
+                // Check sheets at half size: the transparent exports
+                // composited over white and over black.
                 let (tw, th) = (w / 2, h / 2);
-                let mut sheet = vec![255u8; (tw * 4 * th * 2 * 4) as usize];
-                for (slot, kind) in sheet_order.iter().enumerate() {
-                    let Some((_, px)) = images.iter().find(|(k, _)| k == kind) else {
-                        continue;
-                    };
-                    let (_, _, small) = box_down(px, w, h, 2);
-                    let (ox, oy) = ((slot as u32 % 4) * tw, (slot as u32 / 4) * th);
-                    for y in 0..th {
-                        let src = (y * tw * 4) as usize;
-                        let dst = (((oy + y) * tw * 4 + ox) * 4) as usize;
-                        sheet[dst..dst + (tw * 4) as usize]
-                            .copy_from_slice(&small[src..src + (tw * 4) as usize]);
+                for (bg_name, bg) in [("white", [255u8; 3]), ("black", [0u8; 3])] {
+                    let mut sheet = vec![0u8; (tw * 4 * th * 2 * 4) as usize];
+                    for (slot, kind) in sheet_order.iter().enumerate() {
+                        let Some((_, px)) = images.iter().find(|(k, _)| k == kind) else {
+                            continue;
+                        };
+                        let over = composite_over(px, bg);
+                        let (_, _, small) = box_down(&over, w, h, 2);
+                        let (ox, oy) = ((slot as u32 % 4) * tw, (slot as u32 / 4) * th);
+                        for y in 0..th {
+                            let src = (y * tw * 4) as usize;
+                            let dst = (((oy + y) * tw * 4 + ox) * 4) as usize;
+                            sheet[dst..dst + (tw * 4) as usize]
+                                .copy_from_slice(&small[src..src + (tw * 4) as usize]);
+                        }
+                    }
+                    write_png(
+                        &dir.join(format!("check_{bg_name}_{tag}.png")),
+                        tw * 4,
+                        th * 2,
+                        &sheet,
+                    )?;
+                }
+                for (kind, px) in &images {
+                    let corners = [0, (w - 1) as usize, ((h - 1) * w) as usize, (h * w - 1) as usize];
+                    if corners.iter().any(|&i| px[i * 4 + 3] != 0) {
+                        println!("WARNING: {tag} {}: a corner is not transparent", kind.label());
                     }
                 }
-                write_png(&dir.join(format!("sheet_{tag}.png")), tw * 4, th * 2, &sheet)?;
                 println!("wrote {tag}");
             }
         }
     }
-    // Transparent export check.
-    if let Some(sample) = samples.first() {
-        let (current_colors, look_colors) = colours(sample, false);
-        let camera = frame_camera(sample, w as f32 / h as f32);
-        let mask = sample.hide_h.then(|| hidden_h_mask(&sample.molecule));
-        let scene = Scene {
-            molecule: &sample.molecule,
-            visible: mask.as_deref(),
-            revision: 999,
-            camera: &camera,
-            current_colors: &current_colors,
-            look_colors: &look_colors,
-            transparent: true,
-        };
-        for look in 0..Look::presets().len() {
-            let kind = ViewKind::New { look };
-            let (iw, ih, px) = export_view(&rs, &mut renderers, kind, &scene, w, h, 1)?;
-            write_png(
-                &dir.join(format!("transparent_{}_{}.png", sample.name, kind.file_tag())),
-                iw,
-                ih,
-                &px,
-            )?;
-        }
-    }
     Ok(())
+}
+
+/// Straight RGBA composited over an opaque `bg` (sRGB "over", as a slide
+/// program or image viewer does it), returned opaque.
+fn composite_over(px: &[u8], bg: [u8; 3]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(px.len());
+    for p in px.chunks_exact(4) {
+        let a = p[3] as f32 / 255.0;
+        for c in 0..3 {
+            out.push((p[c] as f32 * a + bg[c] as f32 * (1.0 - a)).round() as u8);
+        }
+        out.push(255);
+    }
+    out
 }
 
 fn headless_bench(w: u32, h: u32) -> Result<(), String> {
@@ -797,7 +810,6 @@ struct GalleryApp {
     renderers: Renderers,
     times: Vec<(ViewKind, f64)>,
     wait_gpu: bool,
-    transparent_export: bool,
     export_dir: String,
     status: String,
     revision: u64,
@@ -827,7 +839,6 @@ impl GalleryApp {
             renderers: Renderers::new(),
             times: Vec::new(),
             wait_gpu: true,
-            transparent_export: false,
             export_dir,
             status: String::new(),
             revision: 1,
@@ -890,18 +901,17 @@ impl GalleryApp {
             camera: &self.camera,
             current_colors: &self.colors.0,
             look_colors: &self.colors.1,
-            transparent: self.transparent_export,
+            transparent: true,
         };
         let mut written = 0;
         for kind in views {
             match export_view(rs, &mut self.renderers, kind, &scene, cell.0, cell.1, 3) {
                 Ok((w, h, px)) => {
                     let name = format!(
-                        "{}_{}_{}{}.png",
+                        "{}_{}_{}.png",
                         sample.name,
                         self.style.label().to_ascii_lowercase().replace([' ', '&'], ""),
                         kind.file_tag(),
-                        if self.transparent_export { "_transparent" } else { "" }
                     );
                     match write_png(&dir.join(name), w, h, &px) {
                         Ok(()) => written += 1,
@@ -978,10 +988,9 @@ impl eframe::App for GalleryApp {
             }
             ui.separator();
             ui.checkbox(&mut self.wait_gpu, "Time includes GPU (waits)");
-            ui.checkbox(&mut self.transparent_export, "Transparent background");
             ui.label("Export folder");
             ui.text_edit_singleline(&mut self.export_dir);
-            if ui.button("Export PNG (3×)").clicked() {
+            if ui.button("Export PNG (3×, transparent)").clicked() {
                 export_requested = true;
             }
             ui.label(egui::RichText::new(&self.status).small());
