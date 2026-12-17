@@ -67,6 +67,7 @@ pub mod periodic;
 pub mod render_state;
 pub mod renderer;
 pub mod scene_types;
+pub mod sketch;
 mod spatial_grid;
 pub mod viewer;
 pub mod viewport;
@@ -92,6 +93,7 @@ pub use render_state::{
 };
 pub use renderer::MoleculeRenderer;
 pub use scene_types::{Entity, Mesh, Scene};
+pub use sketch::{SketchBackground, SketchFrameInfo, SketchRenderer, SketchStyle};
 pub use viewer::{default_color_fn, ColorFn, MoleculeViewer};
 pub use viewport::{
     ExportedImage, ImageExportRequest, InteractiveMoleculeViewport, ViewPortEvent,
