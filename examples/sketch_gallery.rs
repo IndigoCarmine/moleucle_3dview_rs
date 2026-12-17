@@ -8,7 +8,8 @@
 //! ```
 //!
 //! The molecules are read from `examples/data/` (caffeine, BTA monomer,
-//! TPP with its `tpp.units` colouring, the six-arm rosette).
+//! TPP with its `tpp.units` colouring, the six-arm rosette). Every exported
+//! PNG has a transparent background; the paper look is for the screen only.
 
 use eframe::egui;
 use egui_wgpu::wgpu;
@@ -238,7 +239,11 @@ fn downsample(src: &[u8], width: u32, height: u32, factor: u32) -> (u32, u32, Ve
             }
             let a = acc[3] / n;
             for channel in &acc[..3] {
-                let v = if a > 0.0 { channel / n * 255.0 / a } else { 0.0 };
+                let v = if a > 0.0 {
+                    channel / n * 255.0 / a
+                } else {
+                    0.0
+                };
                 out.push(v.round().clamp(0.0, 255.0) as u8);
             }
             out.push(a.round().clamp(0.0, 255.0) as u8);
@@ -275,11 +280,8 @@ fn export_direct(
     renderer.set_render_style(representation.render_style());
     renderer.ensure_resources(state, rw, rh)?;
     let radii = representation.radii(&sample.molecule);
-    let clear = if renderer.background() == SketchBackground::Transparent {
-        [1.0, 1.0, 1.0, 0.0]
-    } else {
-        [1.0, 1.0, 1.0, 1.0]
-    };
+    // Exports never carry a background.
+    let clear = [0.0, 0.0, 0.0, 0.0];
     let frame = frame_for(
         &sample.molecule,
         camera,
@@ -354,19 +356,6 @@ fn run_export(dir: &Path) -> Result<(), String> {
             2,
             &dir.join("rosette_crosshatch_licorice.png"),
         )?;
-        let mut renderer = SketchRenderer::with_style(SketchStyle::AlcoholMarker);
-        renderer.set_background(SketchBackground::Transparent);
-        export_direct(
-            &state,
-            &mut renderer,
-            rosette,
-            &camera,
-            Representation::Balls,
-            screen,
-            3,
-            2,
-            &dir.join("rosette_marker_transparent.png"),
-        )?;
         for style in SketchStyle::ALL {
             let mut renderer = SketchRenderer::with_style(style);
             export_direct(
@@ -423,7 +412,7 @@ fn run_export(dir: &Path) -> Result<(), String> {
             &ImageExportRequest {
                 width: 2400,
                 height: 1800,
-                clear_color: [1.0, 1.0, 1.0, 1.0],
+                clear_color: [0.0, 0.0, 0.0, 0.0],
                 supersample: 2,
                 ..Default::default()
             },
@@ -589,11 +578,8 @@ impl GalleryApp {
             return;
         };
         let (w, h) = self.viewport.viewport_size();
-        let clear = if self.background == SketchBackground::Transparent {
-            [1.0, 1.0, 1.0, 0.0]
-        } else {
-            [1.0, 1.0, 1.0, 1.0]
-        };
+        // Exports are always transparent, whatever the on-screen background.
+        let clear = [0.0, 0.0, 0.0, 0.0];
         let request = ImageExportRequest {
             width: w.max(1) * 3,
             height: h.max(1) * 3,
@@ -724,7 +710,7 @@ impl eframe::App for GalleryApp {
                                 .changed();
                         }
                     });
-                egui::ComboBox::from_label("Background")
+                egui::ComboBox::from_label("Screen background")
                     .selected_text(self.background.label())
                     .show_ui(ui, |ui| {
                         for b in SketchBackground::ALL {
@@ -739,7 +725,7 @@ impl eframe::App for GalleryApp {
                     .changed();
                 ui.checkbox(&mut self.compare, "Compare all styles");
                 ui.separator();
-                if !self.compare && ui.button("Export view at 3x").clicked() {
+                if !self.compare && ui.button("Export view at 3x (transparent PNG)").clicked() {
                     self.export_view();
                 }
                 let info = if self.compare {

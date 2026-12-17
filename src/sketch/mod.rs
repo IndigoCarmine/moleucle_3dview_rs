@@ -150,7 +150,15 @@ impl SketchStyle {
     }
 }
 
-/// What lies under the drawing.
+/// What lies under the drawing **on screen**.
+///
+/// Exported images never have a background: a frame whose
+/// [`RenderFrameState::clear_color`] has zero alpha, and every frame drawn
+/// by [`crate::InteractiveMoleculeViewport::render_image`] (recognised by
+/// [`MoleculeRenderer::set_lod_locked`]), is drawn on a transparent
+/// background without paper texture. The atoms themselves stay opaque: every
+/// translucent pencil or marker layer is laid onto the atom's own white
+/// paper base, and only the antialiased outline edge is partly transparent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SketchBackground {
     /// Warm off-white drawing paper with a faint tooth and fibres.
@@ -158,18 +166,14 @@ pub enum SketchBackground {
     Paper,
     /// Plain white.
     White,
-    /// Transparent outside the molecule; the atoms themselves stay opaque
-    /// white paper, so the drawing reads on any slide.
-    Transparent,
     /// The frame's [`RenderFrameState::clear_color`], flat.
     FrameClearColor,
 }
 
 impl SketchBackground {
-    pub const ALL: [SketchBackground; 4] = [
+    pub const ALL: [SketchBackground; 3] = [
         SketchBackground::Paper,
         SketchBackground::White,
-        SketchBackground::Transparent,
         SketchBackground::FrameClearColor,
     ];
 
@@ -177,7 +181,6 @@ impl SketchBackground {
         match self {
             SketchBackground::Paper => "Paper",
             SketchBackground::White => "White",
-            SketchBackground::Transparent => "Transparent",
             SketchBackground::FrameClearColor => "Viewer background",
         }
     }
@@ -233,6 +236,8 @@ pub struct SketchRenderer {
 
     last_view_proj: Option<[f32; 16]>,
     moving: bool,
+    /// Between `set_lod_locked(true)` and `(false)`: an image export.
+    exporting: bool,
     last_info: SketchFrameInfo,
 }
 
@@ -269,6 +274,7 @@ impl SketchRenderer {
             overlay_scene: Scene::default(),
             last_view_proj: None,
             moving: false,
+            exporting: false,
             last_info: SketchFrameInfo::default(),
         }
     }
@@ -405,8 +411,7 @@ impl SketchRenderer {
             .max(1e-4);
         let ppn_global = k / w_focus;
 
-        let transparent =
-            self.background == SketchBackground::Transparent || frame.clear_color[3] <= 0.0;
+        let transparent = self.exporting || frame.clear_color[3] <= 0.0;
         let (paper, bg, textured) = if transparent {
             ([1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.0], false)
         } else {
@@ -414,7 +419,6 @@ impl SketchRenderer {
                 SketchBackground::Paper => (PAPER, [PAPER[0], PAPER[1], PAPER[2], 1.0], true),
                 SketchBackground::White => ([1.0; 3], [1.0, 1.0, 1.0, 1.0], false),
                 SketchBackground::FrameClearColor => ([1.0; 3], frame.clear_color, false),
-                SketchBackground::Transparent => unreachable!(),
             }
         };
         let mut flags = 0u32;
@@ -923,6 +927,13 @@ impl MoleculeRenderer for SketchRenderer {
 
     fn is_low_mode(&self) -> bool {
         self.moving
+    }
+
+    /// The sketch renderer has no LOD; the viewport locks it only around an
+    /// image export, so a locked renderer draws export frames: transparent
+    /// background, no paper texture.
+    fn set_lod_locked(&mut self, locked: bool) {
+        self.exporting = locked;
     }
 
     fn wants_refinement(&self) -> bool {

@@ -1,7 +1,7 @@
 //! Off-screen checks of the hand-drawn [`SketchRenderer`]: every style and
 //! representation renders; stipple dots get denser with darkness; marks stay
-//! on the atom when the camera pans or orbits; transparent exports keep
-//! their alpha; overlays are drawn; the viewport's image export scales the
+//! on the atom when the camera pans or orbits; exports are always
+//! transparent with opaque atoms; overlays are drawn; the viewport's image export scales the
 //! drawing with the magnification.
 //!
 //! Needs a wgpu adapter (a software one will do). Without one each test
@@ -319,60 +319,93 @@ fn marks_turn_with_the_surface_when_orbiting() {
     );
 }
 
+/// Exports never have a background: the outside is alpha 0 whatever the
+/// on-screen background, the atoms are fully opaque (translucent pencil and
+/// marker layers sit on the atom's own paper base), and the outline's
+/// antialiased edge is valid premultiplied alpha.
+fn check_export_alpha(image: &[u8], what: &str) {
+    for (x, y) in [(3, 3), (SIZE - 4, 3), (3, SIZE - 4), (SIZE - 4, SIZE - 4)] {
+        assert_eq!(
+            px(image, x, y),
+            [0, 0, 0, 0],
+            "{what}: corner ({x},{y}) not transparent"
+        );
+    }
+    let c = SIZE as i32 / 2;
+    for y in c - 40..c + 40 {
+        for x in c - 40..c + 40 {
+            if (x - c).pow(2) + (y - c).pow(2) < 40 * 40 {
+                assert_eq!(
+                    px(image, x as u32, y as u32)[3],
+                    255,
+                    "{what}: atom see-through at ({x},{y})"
+                );
+            }
+        }
+    }
+    for p in image.as_chunks::<4>().0 {
+        assert!(
+            p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3],
+            "{what}: not premultiplied: {p:?}"
+        );
+    }
+    let edge = (SIZE / 2..SIZE).map(|x| px(image, x, SIZE / 2)[3]);
+    assert!(
+        edge.clone().any(|a| a > 0 && a < 255),
+        "{what}: no soft edge"
+    );
+}
+
 #[test]
-fn transparent_background_keeps_alpha() {
+fn exports_are_always_transparent() {
     let Some(state) = render_state() else { return };
     let molecule = one_atom();
     let radii = [2.0f32];
     for style in SketchStyle::ALL {
-        let mut renderer = SketchRenderer::with_style(style);
-        renderer.set_background(SketchBackground::Transparent);
-        let image = render(
-            &state,
-            &mut renderer,
-            &frame(
+        for background in SketchBackground::ALL {
+            // A frame asking for a transparent clear colour, as exporters do.
+            let mut renderer = SketchRenderer::with_style(style);
+            renderer.set_background(background);
+            let f = frame(
+                &molecule,
+                &camera(),
+                RenderStyle::BallOnly,
+                Some(&radii),
+                [0.0; 4],
+            );
+            let image = render(&state, &mut renderer, &f);
+            check_export_alpha(&image, &format!("{style:?}/{background:?} clear alpha 0"));
+
+            // A frame drawn inside render_image (LOD locked) even with an
+            // opaque clear colour.
+            renderer.set_lod_locked(true);
+            let f = frame(
+                &molecule,
+                &camera(),
+                RenderStyle::BallOnly,
+                Some(&radii),
+                [0.2, 0.3, 0.4, 1.0],
+            );
+            let image = render(&state, &mut renderer, &f);
+            check_export_alpha(&image, &format!("{style:?}/{background:?} locked"));
+            renderer.set_lod_locked(false);
+
+            // On screen the background is still drawn.
+            let f = frame(
                 &molecule,
                 &camera(),
                 RenderStyle::BallOnly,
                 Some(&radii),
                 [1.0; 4],
-            ),
-        );
-        assert_eq!(
-            px(&image, 3, 3)[3],
-            0,
-            "{style:?}: corner must be transparent"
-        );
-        assert_eq!(
-            px(&image, SIZE / 2, SIZE / 2)[3],
-            255,
-            "{style:?}: the atom is opaque"
-        );
-        // The outline's antialiased outer edge is partially transparent.
-        let row: Vec<u8> = (SIZE / 2..SIZE)
-            .map(|x| px(&image, x, SIZE / 2)[3])
-            .collect();
-        assert!(
-            row.iter().any(|&a| a > 0 && a < 255),
-            "{style:?}: no soft edge"
-        );
+            );
+            let image = render(&state, &mut renderer, &f);
+            assert_eq!(
+                px(&image, 3, 3)[3],
+                255,
+                "{style:?}/{background:?}: screen background"
+            );
+        }
     }
-
-    // A frame asking for a transparent clear colour gets one whatever the
-    // background setting, as the viewport's export does.
-    let mut renderer = SketchRenderer::new();
-    let image = render(
-        &state,
-        &mut renderer,
-        &frame(
-            &molecule,
-            &camera(),
-            RenderStyle::BallOnly,
-            Some(&radii),
-            [1.0, 1.0, 1.0, 0.0],
-        ),
-    );
-    assert_eq!(px(&image, 3, 3)[3], 0);
 }
 
 struct RedBall;
@@ -410,6 +443,12 @@ fn overlays_are_drawn_over_the_sketch() {
     }
 }
 
+/// Straight-alpha RGBA composited over white, summed over the channels.
+fn over_white(p: &[u8]) -> f32 {
+    let a = p[3] as f32 / 255.0;
+    (0..3).map(|c| p[c] as f32 * a + 255.0 * (1.0 - a)).sum()
+}
+
 /// `render_image` at 3x the on-screen size must draw the same picture, not
 /// a finer one: the renderer takes the magnification from the outline width
 /// the viewport scales.
@@ -419,7 +458,14 @@ fn viewport_export_scales_the_marks() {
     let mut viewport = InteractiveMoleculeViewport::with_renderer(SketchRenderer::with_style(
         SketchStyle::CrosshatchInk,
     ));
-    viewport.set_molecule(two_atoms());
+    // Spread out, so the default framing leaves empty corners.
+    viewport.set_molecule(Molecule::from_atoms_bonds(
+        vec![
+            Atom::new(Vec3::new(-0.5, 0.0, 0.0), Element::new("C")),
+            Atom::new(Vec3::new(0.5, 0.1, 0.0), Element::new("O")),
+        ],
+        vec![],
+    ));
     viewport.focus_on_molecule_center();
     viewport.set_render_style(RenderStyle::BallOnly);
     viewport
@@ -441,6 +487,9 @@ fn viewport_export_scales_the_marks() {
     };
     let small = export(&mut viewport, 128, 96);
     let big = export(&mut viewport, 384, 288);
+    // The request asked for white, but exports carry no background.
+    assert_eq!(&small.rgba[..4], &[0, 0, 0, 0]);
+    assert_eq!(&big.rgba[..4], &[0, 0, 0, 0]);
     // The scale is restored afterwards.
     assert!((viewport.renderer().pixel_scale() - 1.0).abs() < 1e-6);
     // Box-filter the big one down and compare: same drawing within noise.
@@ -451,11 +500,11 @@ fn viewport_export_scales_the_marks() {
             for dy in 0..3 {
                 for dx in 0..3 {
                     let i = (((y * 3 + dy) * 384 + x * 3 + dx) * 4) as usize;
-                    acc += big.rgba[i] as f32 + big.rgba[i + 1] as f32 + big.rgba[i + 2] as f32;
+                    acc += over_white(&big.rgba[i..i + 4]);
                 }
             }
             let i = ((y * 128 + x) * 4) as usize;
-            let s = small.rgba[i] as f32 + small.rgba[i + 1] as f32 + small.rgba[i + 2] as f32;
+            let s = over_white(&small.rgba[i..i + 4]);
             diff += (acc / 9.0 - s).abs() / 3.0;
         }
     }
