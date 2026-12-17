@@ -11,10 +11,25 @@ pub const fn hex(rgb: u32) -> [f32; 3] {
     ]
 }
 
+/// Which kind of background a palette is designed for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Theme {
+    /// Off-white paper: dark teal backbone, sage chains, coral polar groups.
+    #[default]
+    Light,
+    /// Near-black screen or slide: the same hues, lifted so they read on
+    /// black (bright teal, light sage, warm coral).
+    Dark,
+}
+
+/// Smallest WCAG contrast ratio every class colour of a preset keeps against
+/// its background, unit colours included.
+pub const MIN_CONTRAST: f32 = 3.0;
+
 /// One hue family: how backbone and chains of a unit are coloured.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HueFamily {
-    /// Rings and conjugated chains (dark).
+    /// Rings and conjugated chains (the strongest colour of the family).
     pub backbone: [f32; 3],
     /// Aliphatic capsules next to the attachment.
     pub aliphatic: [f32; 3],
@@ -23,20 +38,49 @@ pub struct HueFamily {
 }
 
 impl HueFamily {
-    /// The reference look: dark teal backbone, sage chains.
+    /// The reference look on paper: dark teal backbone, sage chains, getting
+    /// slightly lighter towards the tips (as light as 3:1 contrast on the
+    /// off-white background allows).
     pub const TEAL_SAGE: HueFamily = HueFamily {
         backbone: hex(0x1F4E4F),
-        aliphatic: hex(0x86AD82),
-        aliphatic_tip: hex(0xB4D0AD),
+        aliphatic: hex(0x5E8E5A),
+        aliphatic_tip: hex(0x6A9866),
     };
 
-    /// A family derived from one mid-tone colour: darkened for the backbone,
-    /// lightened for chains.
+    /// The same family for dark backgrounds: bright teal backbone, light sage
+    /// chains, lighter still at the tips.
+    pub const TEAL_SAGE_DARK: HueFamily = HueFamily {
+        backbone: hex(0x52ABA5),
+        aliphatic: hex(0x93BF8C),
+        aliphatic_tip: hex(0xC4DFBC),
+    };
+
+    /// A family derived from one mid-tone colour for a light background:
+    /// darkened for the backbone, the chains near the base colour.
     pub fn from_base(base: [f32; 3]) -> Self {
+        Self::from_base_for(base, Theme::Light, hex(0xFAF7F2))
+    }
+
+    /// A family derived from one mid-tone colour for `theme`, with every
+    /// colour pushed (towards black on a light background, towards white on
+    /// a dark one) until it keeps [`MIN_CONTRAST`] against `background`.
+    pub fn from_base_for(base: [f32; 3], theme: Theme, background: [f32; 3]) -> Self {
+        let family = match theme {
+            Theme::Light => Self {
+                backbone: mix(base, [0.0; 3], 0.45),
+                aliphatic: mix(base, [1.0; 3], 0.10),
+                aliphatic_tip: mix(base, [1.0; 3], 0.22),
+            },
+            Theme::Dark => Self {
+                backbone: mix(base, [1.0; 3], 0.20),
+                aliphatic: mix(base, [1.0; 3], 0.45),
+                aliphatic_tip: mix(base, [1.0; 3], 0.65),
+            },
+        };
         Self {
-            backbone: mix(base, [0.0; 3], 0.45),
-            aliphatic: mix(base, [1.0; 3], 0.30),
-            aliphatic_tip: mix(base, [1.0; 3], 0.55),
+            backbone: ensure_contrast(family.backbone, background, MIN_CONTRAST),
+            aliphatic: ensure_contrast(family.aliphatic, background, MIN_CONTRAST),
+            aliphatic_tip: ensure_contrast(family.aliphatic_tip, background, MIN_CONTRAST),
         }
     }
 }
@@ -45,24 +89,70 @@ impl HueFamily {
 /// crate's colour API.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SchematicPalette {
-    /// Background drawn behind the molecule when the frame asks for an opaque
-    /// background, or `None` to use the frame's own `clear_color`. A frame
-    /// with a transparent clear colour (image export with alpha) always stays
-    /// transparent.
+    /// What background the palette is designed for; decides how unit hue
+    /// families are derived.
+    pub theme: Theme,
+    /// Background drawn behind the molecule on screen, or `None` to use the
+    /// frame's own `clear_color`. Exports
+    /// ([`super::SchematicRenderer::export_image`]) are always transparent.
     pub background: Option<[f32; 3]>,
     /// Backbone / chain colours when unit colouring is off.
     pub family: HueFamily,
-    /// Polar groups (always this colour, unit colouring or not).
+    /// Polar groups and ring-heteroatom markers (always this colour, unit
+    /// colouring or not).
     pub polar: [f32; 3],
+    /// Suggested outline (ink) colour for this background.
+    pub ink: [f32; 3],
 }
 
 impl Default for SchematicPalette {
     fn default() -> Self {
+        Self::light()
+    }
+}
+
+impl SchematicPalette {
+    /// Off-white paper (#FAF7F2), the reference look.
+    pub fn light() -> Self {
         Self {
+            theme: Theme::Light,
             background: Some(hex(0xFAF7F2)),
             family: HueFamily::TEAL_SAGE,
-            polar: hex(0xE0704F),
+            polar: hex(0xDB6A47),
+            ink: hex(0x1F2226),
         }
+    }
+
+    /// Near-black (#14171C) for dark screens and slides.
+    pub fn dark() -> Self {
+        Self {
+            theme: Theme::Dark,
+            background: Some(hex(0x14171C)),
+            family: HueFamily::TEAL_SAGE_DARK,
+            polar: hex(0xE8836A),
+            ink: hex(0xE9EDF0),
+        }
+    }
+
+    pub fn for_theme(theme: Theme) -> Self {
+        match theme {
+            Theme::Light => Self::light(),
+            Theme::Dark => Self::dark(),
+        }
+    }
+
+    /// The background colours are judged against: the palette's own, or the
+    /// theme's default when it defers to the frame.
+    pub fn contrast_background(&self) -> [f32; 3] {
+        self.background.unwrap_or(match self.theme {
+            Theme::Light => hex(0xFAF7F2),
+            Theme::Dark => hex(0x14171C),
+        })
+    }
+
+    /// The hue family for a unit of base colour `base` on this palette.
+    pub fn unit_family(&self, base: [f32; 3]) -> HueFamily {
+        HueFamily::from_base_for(base, self.theme, self.contrast_background())
     }
 }
 
@@ -124,6 +214,22 @@ impl Default for SchematicStyle {
 }
 
 impl SchematicStyle {
+    /// The default style on the dark palette.
+    pub fn dark() -> Self {
+        Self {
+            palette: SchematicPalette::dark(),
+            ..Self::default()
+        }
+    }
+
+    /// The default style on the palette for `theme`.
+    pub fn for_theme(theme: Theme) -> Self {
+        Self {
+            palette: SchematicPalette::for_theme(theme),
+            ..Self::default()
+        }
+    }
+
     /// sRGB colour of a primitive of `class` in hue `family`, at chain
     /// position `tip_fraction`.
     pub fn color_of(&self, class: PartClass, family: &HueFamily, tip_fraction: f32) -> [f32; 3] {
@@ -145,6 +251,36 @@ pub fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
         a[1] + (b[1] - a[1]) * t,
         a[2] + (b[2] - a[2]) * t,
     ]
+}
+
+/// WCAG relative luminance of an sRGB colour.
+pub fn relative_luminance(c: [f32; 3]) -> f32 {
+    let l = srgb3_to_linear(c);
+    0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+}
+
+/// WCAG contrast ratio between two sRGB colours (1 to 21).
+pub fn contrast_ratio(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// `c`, moved towards black (on a light background) or white (on a dark
+/// one) just far enough to keep `min` contrast against `background`.
+pub fn ensure_contrast(c: [f32; 3], background: [f32; 3], min: f32) -> [f32; 3] {
+    let target = if relative_luminance(background) > 0.18 {
+        [0.0; 3]
+    } else {
+        [1.0; 3]
+    };
+    let mut out = c;
+    for step in 1..=40 {
+        if contrast_ratio(out, background) >= min {
+            break;
+        }
+        out = mix(c, target, step as f32 / 40.0);
+    }
+    out
 }
 
 /// sRGB transfer function, encoded → linear.
@@ -177,14 +313,53 @@ mod tests {
 
     #[test]
     fn chain_tips_are_lighter() {
-        let style = SchematicStyle::default();
-        let f = &style.palette.family;
-        let base = style.color_of(PartClass::Aliphatic, f, 0.0);
-        let tip = style.color_of(PartClass::Aliphatic, f, 1.0);
-        assert!(tip.iter().sum::<f32>() > base.iter().sum::<f32>());
-        assert_eq!(
-            style.color_of(PartClass::Polar, f, 1.0),
-            style.palette.polar
-        );
+        for style in [SchematicStyle::default(), SchematicStyle::dark()] {
+            let f = &style.palette.family;
+            let base = style.color_of(PartClass::Aliphatic, f, 0.0);
+            let tip = style.color_of(PartClass::Aliphatic, f, 1.0);
+            assert!(relative_luminance(tip) > relative_luminance(base));
+            assert_eq!(
+                style.color_of(PartClass::Polar, f, 1.0),
+                style.palette.polar
+            );
+        }
+    }
+
+    #[test]
+    fn contrast_ratio_matches_wcag() {
+        assert!((contrast_ratio([0.0; 3], [1.0; 3]) - 21.0).abs() < 1e-3);
+        assert!((contrast_ratio(hex(0x777777), [1.0; 3]) - 4.48).abs() < 0.02);
+    }
+
+    /// Every class colour of both presets (backbone, chain from attachment to
+    /// tip, polar and ring markers), and of every unit family derived on
+    /// them, keeps 3:1 against the preset's background.
+    #[test]
+    fn every_class_and_unit_colour_keeps_3_to_1_on_its_background() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let style = SchematicStyle::for_theme(theme);
+            let bg = style.palette.background.expect("presets have a background");
+            let mut families = vec![style.palette.family];
+            families.extend(UNIT_BASES.iter().map(|b| style.palette.unit_family(*b)));
+            // Host-supplied unit colours (atom colour overrides) too.
+            families.extend(
+                [hex(0xFFFFFF), hex(0x000000), hex(0xFFFF00), hex(0x0000FF)]
+                    .iter()
+                    .map(|b| style.palette.unit_family(*b)),
+            );
+            for family in &families {
+                for class in [PartClass::Backbone, PartClass::Polar, PartClass::Aliphatic] {
+                    for tip in [0.0, 0.5, 1.0] {
+                        let c = style.color_of(class, family, tip);
+                        let ratio = contrast_ratio(c, bg);
+                        assert!(
+                            ratio >= MIN_CONTRAST - 0.01,
+                            "{theme:?} {class:?} tip {tip}: {c:?} is {ratio:.2}:1"
+                        );
+                    }
+                }
+            }
+            assert!(contrast_ratio(style.palette.ink, bg) >= 7.0);
+        }
     }
 }

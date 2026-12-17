@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use egui_wgpu::wgpu;
 use lin_alg::f32::Vec3;
 use moleucle_3dview_rs::schematic::style::UNIT_BASES;
-use moleucle_3dview_rs::schematic::{RingMode, SchematicRenderer, SchematicStyle, UnitColoring};
+use moleucle_3dview_rs::schematic::{
+    RingMode, SchematicRenderer, SchematicStyle, Theme, UnitColoring,
+};
 use moleucle_3dview_rs::{
     default_color_fn, Atom, Bond, Camera, Element, Molecule, MoleculeRenderer, OffscreenRenderer,
     OrbitalCamera, Outline, RenderFrameState, RenderStyle,
@@ -32,7 +34,9 @@ const RING_MODES: [(RingMode, &str); 3] = [
     (RingMode::Plate, "plate"),
 ];
 
-const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+/// The palettes, with the file-name suffix of their exports.
+const THEMES: [(Theme, &str); 2] = [(Theme::Light, ""), (Theme::Dark, "_dark")];
+
 const TRANSPARENT: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
 
 struct Entry {
@@ -386,79 +390,91 @@ fn export(dir: &Path, size: u32, ss: u32, only: Option<&str>) -> Result<(), Stri
             Ok(())
         };
 
-        schematic.set_style(SchematicStyle::default());
-        schematic.set_outline(None);
-        shoot(&mut schematic, "schematic".into(), &face, None, revision)?;
-        let stats = format!(
-            "{} primitives ({} capsules) from {} atoms",
-            schematic.instance_count(),
-            schematic
-                .skeleton()
-                .primitives
-                .iter()
-                .filter(|p| p.is_capsule())
-                .count(),
-            mol.atoms.len()
-        );
-        shoot(
-            &mut schematic,
-            "schematic_3d".into(),
-            &tilted,
-            None,
-            revision,
-        )?;
-
-        // Units: from a .units file through the per-atom colour overrides,
-        // otherwise one hue per connected component.
-        schematic.set_style(SchematicStyle {
-            unit_coloring: if entry.unit_colors.is_some() {
-                UnitColoring::AtomColors
-            } else {
-                UnitColoring::Components
-            },
-            ..SchematicStyle::default()
-        });
-        shoot(
-            &mut schematic,
-            "schematic_units".into(),
-            &face,
-            entry.unit_colors.as_deref(),
-            revision + 500,
-        )?;
-
-        schematic.set_style(SchematicStyle::default());
-        schematic.set_outline(Some(Outline {
-            width_px: 1.6 * size as f32 / 1000.0,
-            color: [0.12, 0.13, 0.15],
-        }));
-        shoot(
-            &mut schematic,
-            "schematic_outline".into(),
-            &face,
-            None,
-            revision,
-        )?;
-        schematic.set_outline(None);
-
-        // Every ring mode, face-on and tilted.
-        for (mode, label) in RING_MODES {
-            let mut style = SchematicStyle::default();
-            style.skeleton.ring_mode = mode;
-            schematic.set_style(style);
+        // Every palette: the light one without a suffix, the dark one with
+        // "_dark".
+        let mut stats = String::new();
+        for (theme, suffix) in THEMES {
+            let base = SchematicStyle::for_theme(theme);
+            schematic.set_style(base);
+            schematic.set_outline(None);
             shoot(
                 &mut schematic,
-                format!("ring_{label}"),
+                format!("schematic{suffix}"),
                 &face,
                 None,
                 revision,
             )?;
+            stats = format!(
+                "{} primitives ({} capsules) from {} atoms",
+                schematic.instance_count(),
+                schematic
+                    .skeleton()
+                    .primitives
+                    .iter()
+                    .filter(|p| p.is_capsule())
+                    .count(),
+                mol.atoms.len()
+            );
             shoot(
                 &mut schematic,
-                format!("ring_{label}_3d"),
+                format!("schematic_3d{suffix}"),
                 &tilted,
                 None,
                 revision,
             )?;
+
+            // Units: from a .units file through the per-atom colour
+            // overrides, otherwise one hue per connected component.
+            schematic.set_style(SchematicStyle {
+                unit_coloring: if entry.unit_colors.is_some() {
+                    UnitColoring::AtomColors
+                } else {
+                    UnitColoring::Components
+                },
+                ..base
+            });
+            shoot(
+                &mut schematic,
+                format!("schematic_units{suffix}"),
+                &face,
+                entry.unit_colors.as_deref(),
+                revision + 500,
+            )?;
+
+            schematic.set_style(base);
+            schematic.set_outline(Some(Outline {
+                width_px: 1.6 * size as f32 / 1000.0,
+                color: base.palette.ink,
+            }));
+            shoot(
+                &mut schematic,
+                format!("schematic_outline{suffix}"),
+                &face,
+                None,
+                revision,
+            )?;
+            schematic.set_outline(None);
+
+            // Every ring mode, face-on and tilted.
+            for (mode, label) in RING_MODES {
+                let mut style = base;
+                style.skeleton.ring_mode = mode;
+                schematic.set_style(style);
+                shoot(
+                    &mut schematic,
+                    format!("ring_{label}{suffix}"),
+                    &face,
+                    None,
+                    revision,
+                )?;
+                shoot(
+                    &mut schematic,
+                    format!("ring_{label}_3d{suffix}"),
+                    &tilted,
+                    None,
+                    revision,
+                )?;
+            }
         }
         schematic.set_style(SchematicStyle::default());
 
@@ -545,6 +561,15 @@ impl GalleryApp {
         ui.separator();
         ui.heading("Schematic style");
         let s = &mut self.style;
+        ui.horizontal(|ui| {
+            ui.label("Palette:");
+            let mut theme = s.palette.theme;
+            ui.selectable_value(&mut theme, Theme::Light, "light");
+            ui.selectable_value(&mut theme, Theme::Dark, "dark");
+            if theme != s.palette.theme {
+                s.palette = moleucle_3dview_rs::schematic::SchematicPalette::for_theme(theme);
+            }
+        });
         ui.add(egui::Slider::new(&mut s.halo_px, 0.0..=6.0).text("gap halo px"));
         ui.add(egui::Slider::new(&mut s.shading, 0.0..=1.0).text("shading"));
         ui.add(egui::Slider::new(&mut s.skeleton.gap, 0.0..=0.06).text("gap (nm)"));
@@ -573,7 +598,7 @@ impl GalleryApp {
         ui.checkbox(&mut self.use_units, "feed .units as atom colours");
         ui.checkbox(&mut self.outline, "outline (editorial)");
         if ui.button("Default style").clicked() {
-            *s = SchematicStyle::default();
+            *s = SchematicStyle::for_theme(s.palette.theme);
         }
         ui.separator();
         ui.heading("Export (always transparent)");
@@ -607,7 +632,7 @@ impl GalleryApp {
         self.schematic.set_style(self.style);
         self.schematic.set_outline(self.outline.then_some(Outline {
             width_px: 1.5 * ui.ctx().pixels_per_point(),
-            color: [0.12, 0.13, 0.15],
+            color: self.style.palette.ink,
         }));
 
         let avail = ui.available_size();
@@ -623,7 +648,10 @@ impl GalleryApp {
             None
         };
         let revision = self.revision * 2 + u64::from(colors.is_some());
-        let frame = frame_state(&entry.molecule, &self.camera, WHITE, colors, revision);
+        // Both panels on the palette's background, so they compare fairly.
+        let bg = self.style.palette.contrast_background();
+        let clear = [bg[0], bg[1], bg[2], 1.0];
+        let frame = frame_state(&entry.molecule, &self.camera, clear, colors, revision);
 
         // Export first: it resizes the targets, and the on-screen draw below
         // puts them back.

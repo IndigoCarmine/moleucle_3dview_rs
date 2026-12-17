@@ -30,4 +30,4 @@ pub use renderer::{
     DEFAULT_SUPERSAMPLE,
 };
 pub use skeleton::{PartClass, Primitive, RingMode, Shape, Skeleton, SkeletonParams};
-pub use style::{HueFamily, SchematicPalette, SchematicStyle, UnitColoring};
+pub use style::{HueFamily, SchematicPalette, SchematicStyle, Theme, UnitColoring};

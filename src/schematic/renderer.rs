@@ -837,7 +837,7 @@ fn build_instances(
     let unit_families: Vec<HueFamily> = match style.unit_coloring {
         UnitColoring::Components => UNIT_BASES
             .iter()
-            .map(|b| HueFamily::from_base(*b))
+            .map(|b| style.palette.unit_family(*b))
             .collect(),
         _ => Vec::new(),
     };
@@ -883,7 +883,9 @@ fn build_instances(
                 }
             }
             if n > 0.0 {
-                HueFamily::from_base([sum[0] / n, sum[1] / n, sum[2] / n])
+                style
+                    .palette
+                    .unit_family([sum[0] / n, sum[1] / n, sum[2] / n])
             } else {
                 style.palette.family
             }

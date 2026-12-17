@@ -371,3 +371,29 @@ fn halo_gaps_are_see_through_in_exports() {
         "the halo should cut see-through pixels into the far capsule"
     );
 }
+
+/// The dark preset: on screen the background is its near-black and the
+/// backbone a bright teal; its exports are transparent like every export.
+#[test]
+fn dark_palette_on_screen_and_exported() {
+    let Some(state) = render_state() else { return };
+    let mol = phenylhexane();
+    let camera = camera_for(&mol);
+    let mut renderer = SchematicRenderer::with_style(SchematicStyle::dark());
+    let image = render(&state, &mut renderer, &frame(&mol, &camera, WHITE));
+    let near_black = [0x14u8, 0x17, 0x1C];
+    assert!(
+        (0..3).all(|c| (image[c] as i32 - near_black[c] as i32).abs() <= 2) && image[3] == 255,
+        "corner {:?}",
+        &image[..4]
+    );
+    // Bright teal (#52ABA5-ish, shaded): green and blue well above red.
+    let bright_teal = |p: &[u8]| p[3] == 255 && p[1] > 120 && p[2] > 110 && p[0] < 110;
+    assert!(image.chunks_exact(4).any(bright_teal));
+
+    let export = renderer
+        .export_image(&state, &frame(&mol, &camera, WHITE), 160, 160)
+        .expect("export");
+    assert_eq!(export.rgba[3], 0, "export corner must be transparent");
+    assert!(export.rgba.chunks_exact(4).any(bright_teal));
+}

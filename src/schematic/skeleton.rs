@@ -1667,7 +1667,7 @@ mod tests {
     /// Two hexagons sharing a bond, Kekulé orders.
     fn naphthalene() -> Molecule {
         let mut atoms: Vec<Atom> = Vec::new();
-        let mut index_of = |atoms: &mut Vec<Atom>, x: f32, y: f32| -> usize {
+        let index_of = |atoms: &mut Vec<Atom>, x: f32, y: f32| -> usize {
             if let Some(i) = atoms
                 .iter()
                 .position(|a| (a.position - Vec3::new(x, y, 0.0)).magnitude() < 1e-3)
