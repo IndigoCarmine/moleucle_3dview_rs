@@ -399,7 +399,7 @@ fn render_view(
             // "Spheres": the current renderer's ball-only style at the van
             // der Waals radius, for a like-for-like comparison.
             let radii: Vec<f32>;
-            let mut f = frame(scene, r.render_style(), r.mesh_resolution(), Some(scene.current_colors), clear);
+            let mut f = frame(scene, r.render_style(), 0, Some(scene.current_colors), clear);
             if r.render_style() == RenderStyle::BallOnly {
                 radii = scene
                     .molecule

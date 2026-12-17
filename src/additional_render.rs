@@ -1,21 +1,24 @@
 use crate::atom_radii::vdw_radius;
 use crate::frame_state::RenderFrameState;
-use crate::offscreen_renderer::RenderStyle;
-use crate::scene_types::{Entity, Scene, SphereImpostorInstance};
-use lin_alg::f32::Quaternion;
+use crate::scene_types::{CylinderImpostorInstance, Scene, SphereImpostorInstance};
 use lin_alg::f32::Vec3;
 
-/// Radial segments in the cylinder [`AdditionalRender::add_cylinder`] draws.
-/// Overlay cylinders are thin sticks and box edges, so a low count reads the
-/// same and keeps the shared mesh small.
-const CYLINDER_SIDES: usize = 10;
-
+/// How an overlay's [`Scene::entities`] (its triangle meshes) are drawn.
+///
+/// The scene's sphere and cylinder impostors are always drawn as ray-traced
+/// impostors, whatever this says; it only decides what happens to the meshes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpuPipeline {
+    /// Lit triangles: arbitrary user meshes.
     #[default]
     Triangles,
+    /// The meshes' vertex pairs as unlit lines.
     Wireframe,
+    /// Impostors only; meshes are ignored.
     SphereImpostor,
+    /// Impostors only; meshes are ignored. The same as `SphereImpostor`, named
+    /// for overlays that draw cylinders.
+    CylinderImpostor,
 }
 
 // for adding rendering works to MoleculeViewer.
@@ -48,43 +51,21 @@ pub trait AdditionalRender: Send {
         None
     }
 
+    /// Add a sphere, drawn as an exact ray-traced impostor (round at any
+    /// zoom, correct depth against the molecule).
     fn add_sphere(
         &self,
         scene: &mut Scene,
-        frame: &RenderFrameState<'_>,
+        _frame: &RenderFrameState<'_>,
         position: Vec3,
         radius: f32,
         color: (f32, f32, f32, f32),
     ) {
-        if matches!(self.gpu_pipeline(), GpuPipeline::SphereImpostor)
-            || matches!(frame.render_style, RenderStyle::Circles)
-        {
-            scene.sphere_impostors.push(SphereImpostorInstance {
-                center: [position.x, position.y, position.z],
-                radius,
-                color: [color.0, color.1, color.2, color.3],
-            });
-            return;
-        }
-
-        let mesh_resolution = if frame.is_low_mode {
-            frame.mesh_resolution.saturating_div(2).max(3)
-        } else {
-            frame.mesh_resolution.max(3)
-        };
-        // One unit sphere per resolution per scene, not one per call: overlays
-        // that highlight many atoms call this once per atom per frame.
-        let mesh_idx = scene.unit_sphere_mesh(mesh_resolution, mesh_resolution * 2);
-
-        let entity = Entity::new(
-            mesh_idx,
-            position,
-            Quaternion::new_identity(),
+        scene.sphere_impostors.push(SphereImpostorInstance {
+            center: [position.x, position.y, position.z],
             radius,
-            color,
-            0.2,
-        );
-        scene.entities.push(entity);
+            color: [color.0, color.1, color.2, color.3],
+        });
     }
 
     fn add_sphere_sameas_carbon(
@@ -98,6 +79,9 @@ pub trait AdditionalRender: Send {
         let radius = vdw_radius("C") * relative_radius; // Carbon van der Waals radius for demo
         self.add_sphere(scene, frame, position, radius, color);
     }
+    /// Add a solid rod of `radius` from `start` to `end` with flat caps,
+    /// drawn as an exact ray-traced cylinder impostor. A zero-length rod is
+    /// skipped: it has no axis.
     fn add_cylinder(
         &self,
         scene: &mut Scene,
@@ -106,18 +90,14 @@ pub trait AdditionalRender: Send {
         radius: f32,
         color: (f32, f32, f32, f32),
     ) {
-        // Shared across every cylinder in the scene; unlike `add_sphere` this
-        // path has no impostor short-circuit, so it is the hotter of the two.
-        let mesh_idx = scene.unit_cylinder_mesh(CYLINDER_SIDES);
-
-        let mid_point = (start + end) * 0.5;
-        let direction = end - start;
-        let length = direction.magnitude();
-        let orientation =
-            Quaternion::from_unit_vecs(Vec3::new(0.0, 1.0, 0.0), direction.to_normalized());
-
-        let mut entity = Entity::new(mesh_idx, mid_point, orientation, 1.0, color, 0.2);
-        entity.scale_partial = Some(Vec3::new(radius, length, radius));
-        scene.entities.push(entity);
+        if (end - start).magnitude() <= 1e-9 {
+            return;
+        }
+        scene.cylinder_impostors.push(CylinderImpostorInstance::new(
+            start,
+            end,
+            radius,
+            [color.0, color.1, color.2, color.3],
+        ));
     }
 }

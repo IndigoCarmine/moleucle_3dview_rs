@@ -1,8 +1,8 @@
 //! Renders molecules off-screen with and without an [`Outline`] and compares
-//! the pixels: one `Circles` atom (a rim inside the silhouette), and a
-//! two-atom ball-and-stick molecule drawn as meshes, as periodic images, and
-//! through the large-molecule impostor fallback (an inverted hull outside the
-//! silhouette).
+//! the pixels: one `Circles` atom, and a two-atom ball-and-stick (and
+//! ball-only) molecule, alone, as periodic images, and among tens of thousands
+//! of atoms. Every style draws the outline the same way: a dark rim of the
+//! requested width inside each ray-traced ball's and stick's silhouette.
 //!
 //! Needs a wgpu adapter (a software one such as WARP or llvmpipe will do). When
 //! none is available each test prints why and passes without checking
@@ -68,7 +68,7 @@ fn render(
         default_color_fn,
         None,
         shot.style,
-        renderer.mesh_resolution(),
+        0,
         false,
         1.0,
     )
@@ -246,57 +246,89 @@ fn black(width_px: f32) -> Outline {
     }
 }
 
-/// How far the outlined image's silhouette reaches past the plain one on
-/// column `x`, scanning down `rows`, and the brightest of the pixels it
-/// gained.
-fn top_growth(plain: &[u8], outlined: &[u8], x: u32, rows: std::ops::Range<u32>) -> (u32, f32) {
-    let plain_top = first_drawn_row(plain, x, rows.clone()).expect("plain edge");
-    let outlined_top = first_drawn_row(outlined, x, rows).expect("outlined edge");
-    assert!(
-        outlined_top <= plain_top,
-        "column {x}: the outline shrank it"
-    );
-    let brightest_gained = (outlined_top..plain_top)
-        .map(|y| luma(outlined, x, y))
-        .fold(0.0, f32::max);
-    (plain_top - outlined_top, brightest_gained)
-}
-
-/// Every pixel the outline turned from background into something is dark, and
-/// lies within `reach` px of a pixel the plain image draws: the hull only adds
-/// a band around the silhouettes.
-fn assert_only_a_dark_band_was_added(plain: &[u8], outlined: &[u8], reach: i32) {
-    let mut gained = 0;
+/// Every pixel the outline changed lies on the molecule, inside its unchanged
+/// silhouette, within `reach` px of the background (or in `stick_band`, where
+/// the stick's own silhouette runs across the balls it enters), and was
+/// darkened: the rim is only a band inside the silhouettes.
+fn assert_only_an_inner_dark_band_changed(
+    plain: &[u8],
+    outlined: &[u8],
+    reach: i32,
+    stick_band: Option<(std::ops::Range<u32>, std::ops::Range<u32>)>,
+) {
+    let mut changed = 0;
     for y in 0..SIZE {
         for x in 0..SIZE {
-            if !is_background(plain, x, y) || is_background(outlined, x, y) {
+            assert_eq!(
+                is_background(plain, x, y),
+                is_background(outlined, x, y),
+                "coverage differs at ({x}, {y})"
+            );
+            if rgba(plain, x, y) == rgba(outlined, x, y) {
                 continue;
             }
-            gained += 1;
+            changed += 1;
             assert!(
-                luma(outlined, x, y) < 16.0,
-                "gained pixel ({x}, {y}) is {}",
-                luma(outlined, x, y)
+                luma(outlined, x, y) <= luma(plain, x, y),
+                "changed pixel ({x}, {y}) got brighter"
             );
-            let near_plain = (-reach..=reach).any(|dy| {
+            let near_background = (-reach..=reach).any(|dy| {
                 (-reach..=reach).any(|dx| {
                     let (nx, ny) = (x as i32 + dx, y as i32 + dy);
-                    (0..SIZE as i32).contains(&nx)
-                        && (0..SIZE as i32).contains(&ny)
-                        && !is_background(plain, nx as u32, ny as u32)
+                    !(0..SIZE as i32).contains(&nx)
+                        || !(0..SIZE as i32).contains(&ny)
+                        || is_background(plain, nx as u32, ny as u32)
                 })
             });
+            let on_stick = stick_band
+                .as_ref()
+                .is_some_and(|(xs, ys)| xs.contains(&x) && ys.contains(&y));
             assert!(
-                near_plain,
-                "gained pixel ({x}, {y}) is far from the molecule"
+                near_background || on_stick,
+                "changed pixel ({x}, {y}) is deep inside the molecule"
             );
         }
     }
-    assert!(gained > 0, "the outline added nothing");
+    assert!(changed > 0, "the outline changed nothing");
+}
+
+/// Walking down column `x` through `rows`, the first molecule pixel: black
+/// just inside the edge with the outline, and the surface's own (lit,
+/// brighter) colour `width + 2` px further in, the same in both images.
+fn assert_rim_on_column(
+    what: &str,
+    plain: &[u8],
+    outlined: &[u8],
+    x: u32,
+    rows: std::ops::Range<u32>,
+    width: u32,
+) {
+    let top = first_drawn_row(plain, x, rows.clone()).expect("an edge");
+    assert_eq!(
+        Some(top),
+        first_drawn_row(outlined, x, rows),
+        "{what}: the outline moved the silhouette"
+    );
+    assert!(
+        luma(outlined, x, top + 1) < 16.0,
+        "{what}: rim pixel ({x}, {}) is {} with the outline",
+        top + 1,
+        luma(outlined, x, top + 1)
+    );
+    assert!(
+        luma(plain, x, top + 1) > 40.0,
+        "{what}: the plain edge is already dark, the comparison proves nothing"
+    );
+    let inside = top + width + 2;
+    assert_eq!(
+        rgba(plain, x, inside),
+        rgba(outlined, x, inside),
+        "{what}: ({x}, {inside}) is past the rim but changed"
+    );
 }
 
 #[test]
-fn ballstick_outline_is_a_hull_of_constant_width_around_balls_and_stick() {
+fn ballstick_outline_is_a_rim_of_constant_width_inside_balls_and_stick() {
     let Some(state) = render_state() else {
         return;
     };
@@ -324,8 +356,8 @@ fn ballstick_outline_is_a_hull_of_constant_width_around_balls_and_stick() {
         "atoms at {left_x} / {right_x}"
     );
 
-    // The balls' and the stick's interiors are untouched: the hull is behind
-    // the molecule's own front surface there.
+    // The balls' and the stick's interiors are untouched: the rim is a band
+    // along the silhouette only.
     for (x, y) in [
         (left_x, cy),
         (right_x, cy),
@@ -345,20 +377,11 @@ fn ballstick_outline_is_a_hull_of_constant_width_around_balls_and_stick() {
         );
     }
 
-    // The silhouette grows by the outline width, in dark pixels, over both a
-    // ball and the stick (the hull is outside the silhouette, unlike the
-    // `Circles` rim). One pixel of slack for rasterisation.
+    // The silhouette stays put and turns dark just inside its edge, over both
+    // balls and the stick.
     let width = OUTLINE_PX as u32;
     for (what, x) in [("left ball", left_x), ("right ball", right_x), ("stick", c)] {
-        let (growth, brightest) = top_growth(&plain, &outlined, x, 0..cy);
-        assert!(
-            (width - 1..=width + 1).contains(&growth),
-            "{what}: silhouette grew by {growth} px, expected about {width}"
-        );
-        assert!(
-            brightest < 16.0,
-            "{what}: the gained band is {brightest}, not dark"
-        );
+        assert_rim_on_column(what, &plain, &outlined, x, 0..cy, width);
     }
     let stick_top = first_drawn_row(&plain, c, 0..cy).unwrap();
     let ball_top = first_drawn_row(&plain, left_x, 0..cy).unwrap();
@@ -367,12 +390,19 @@ fn ballstick_outline_is_a_hull_of_constant_width_around_balls_and_stick() {
         "the stick ({stick_top}) should be much thinner than a ball ({ball_top})"
     );
 
-    assert_only_a_dark_band_was_added(&plain, &outlined, width as i32 + 1);
+    // Where the stick runs out of a ball, its silhouette crosses the ball,
+    // and its rim with it.
+    let stick_half = cy - stick_top;
+    let band = (
+        left_x..right_x + 1,
+        cy - stick_half - width - 1..cy + stick_half + width + 2,
+    );
+    assert_only_an_inner_dark_band_changed(&plain, &outlined, width as i32 + 1, Some(band));
 }
 
-/// `BallOnly` draws the same sphere mesh, so it gets the same hull.
+/// `BallOnly` draws the same ray-traced balls, so it gets the same rim.
 #[test]
-fn ballonly_outline_grows_each_ball_by_the_width() {
+fn ballonly_outline_is_a_rim_inside_each_ball() {
     let Some(state) = render_state() else {
         return;
     };
@@ -389,17 +419,15 @@ fn ballonly_outline_grows_each_ball_by_the_width() {
     assert_eq!(plain, plain_again);
 
     let (left_x, cy) = project(&shot.camera, Vec3::new(-HALF_BOND, 0.0, 0.0));
-    let (growth, brightest) = top_growth(&plain, &outlined, left_x, 0..cy);
-    assert!((2..=4).contains(&growth), "grew by {growth} px");
-    assert!(brightest < 16.0);
+    assert_rim_on_column("left ball", &plain, &outlined, left_x, 0..cy, OUTLINE_PX as u32);
     assert_eq!(rgba(&plain, left_x, cy), rgba(&outlined, left_x, cy));
     // No stick: the gap between the balls stays background.
     assert!(is_background(&outlined, SIZE / 2, cy));
-    assert_only_a_dark_band_was_added(&plain, &outlined, OUTLINE_PX as i32 + 1);
+    assert_only_an_inner_dark_band_changed(&plain, &outlined, OUTLINE_PX as i32 + 1, None);
 }
 
-/// The hull replays the molecule's geometry with each periodic image's
-/// translation, so every image is outlined.
+/// The rim is part of every impostor fragment, so each periodic image
+/// replayed with its own translation is outlined.
 #[test]
 fn ballstick_outline_follows_periodic_images() {
     let Some(state) = render_state() else {
@@ -434,56 +462,34 @@ fn ballstick_outline_follows_periodic_images() {
     let gap = (image_y + primary_y) / 2;
     assert!(is_background(&outlined, x, gap));
     for (what, rows) in [("image", 0..image_y), ("primary", gap..primary_y)] {
-        let (growth, brightest) = top_growth(&plain, &outlined, x, rows);
-        assert!((1..=3).contains(&growth), "{what}: grew by {growth} px");
-        assert!(brightest < 16.0, "{what}: band is {brightest}");
+        assert_rim_on_column(what, &plain, &outlined, x, rows, 2);
     }
 }
 
-/// Past the mesh budget `BallStick` is drawn as sphere impostors plus
-/// instanced bond cylinders. The balls then get the `Circles` rim (inside
-/// their silhouette) and the bonds their own inverted hull, which checks the
-/// instanced cylinder's mirrored winding.
+/// There is no separate large-molecule path any more: the same two balls and
+/// stick among 80 000 more atoms (all on top of atom 0, so they add nothing
+/// to the picture) come out pixel for pixel as they do alone, outline
+/// included. The old renderer switched to a different pipeline past ~58k
+/// atoms, and this checked that the switch kept the outline.
 #[test]
-fn ballstick_fallback_outlines_balls_with_a_rim_and_bonds_with_a_hull() {
+fn a_large_molecule_is_drawn_and_outlined_like_a_small_one() {
     let Some(state) = render_state() else {
         return;
     };
-    // Comfortably past MAX_MESH_ATOMS (about 58k with the 240 MB vertex
-    // budget). If that limit grows past this, the balls are drawn as meshes
-    // again and the "rim, not hull" check below fails, pointing here.
-    let (molecule, radii, colors) = dimer(80_000);
-    let shot = Shot {
-        molecule: &molecule,
-        style: RenderStyle::BallStick,
-        camera: close_camera(0.8),
-        radii: &radii,
-        colors: &colors,
-        images: None,
-    };
-    let (plain, outlined, plain_again) = render_three(&state, &shot, black(OUTLINE_PX));
-    assert_eq!(plain, plain_again);
-
-    let (left_x, cy) = project(&shot.camera, Vec3::new(-HALF_BOND, 0.0, 0.0));
-    let c = SIZE / 2;
-
-    // Balls: the silhouette stays put and its inside edge turns dark.
-    let (ball_growth, _) = top_growth(&plain, &outlined, left_x, 0..cy);
-    assert_eq!(
-        ball_growth, 0,
-        "impostor balls should keep their silhouette"
-    );
-    let ball_top = first_drawn_row(&plain, left_x, 0..cy).unwrap();
-    assert!(luma(&outlined, left_x, ball_top + 1) < 16.0);
-    assert_eq!(rgba(&plain, left_x, cy), rgba(&outlined, left_x, cy));
-
-    // Bond: grows by the width in dark pixels, interior untouched.
-    let (bond_growth, brightest) = top_growth(&plain, &outlined, c, 0..cy);
-    let width = OUTLINE_PX as u32;
-    assert!(
-        (width - 1..=width + 1).contains(&bond_growth),
-        "bond grew by {bond_growth} px"
-    );
-    assert!(brightest < 16.0);
-    assert_eq!(rgba(&plain, c, cy), rgba(&outlined, c, cy));
+    let shots = [0, 80_000].map(|extra| {
+        let (molecule, radii, colors) = dimer(extra);
+        let shot = Shot {
+            molecule: &molecule,
+            style: RenderStyle::BallStick,
+            camera: close_camera(0.8),
+            radii: &radii,
+            colors: &colors,
+            images: None,
+        };
+        render_three(&state, &shot, black(OUTLINE_PX))
+    });
+    let [(small_plain, small_outlined, _), (large_plain, large_outlined, _)] = shots;
+    assert!(small_plain == large_plain, "plain images differ");
+    assert!(small_outlined == large_outlined, "outlined images differ");
+    assert!(small_plain != small_outlined);
 }

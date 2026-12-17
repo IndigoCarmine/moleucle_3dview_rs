@@ -477,6 +477,9 @@ impl PresentationRenderer {
             batch.needs_upload = true;
             batch.scene.clear();
             overlay.update_scene(&mut batch.scene, frame);
+            // This renderer draws overlay meshes and sphere impostors but has
+            // no overlay cylinder pipeline: take the cylinders as meshes.
+            batch.scene.tessellate_cylinder_impostors(12);
             batch.vertices.clear();
             batch.spheres.clear();
             let mut translucent = false;

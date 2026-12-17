@@ -51,12 +51,12 @@ pub struct ImageExportRequest {
     /// scaled size would exceed the device's maximum texture dimension.
     pub supersample: u32,
     /// Sphere/cylinder mesh resolution to force for this render, or `None` to
-    /// reuse whatever the interactive view is on.
+    /// reuse whatever the interactive view is on. The previous value is
+    /// restored afterwards.
     ///
-    /// Worth setting for an export: the interactive view runs a LOD that drops
-    /// the resolution while the camera moves, and geometry that looks fine in a
-    /// few hundred pixels is visibly faceted once blown up to a couple of
-    /// thousand. The previous value is restored afterwards.
+    /// Only renderers that tessellate care. [`OffscreenRenderer`] draws every
+    /// atom and bond as an exact ray-traced impostor and ignores it: an export
+    /// is never faceted, at any size.
     pub mesh_resolution: Option<usize>,
 }
 

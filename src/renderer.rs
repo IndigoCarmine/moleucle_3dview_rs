@@ -125,6 +125,10 @@ pub trait MoleculeRenderer {
     }
 }
 
+// The mesh/LOD forwards below reach `OffscreenRenderer`'s deprecated inert
+// accessors on purpose: the trait keeps them for renderers that still have a
+// resolution, and callers going through it stay warning-free.
+#[allow(deprecated)]
 impl MoleculeRenderer for OffscreenRenderer {
     #[inline]
     fn ensure_resources(
