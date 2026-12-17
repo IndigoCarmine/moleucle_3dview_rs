@@ -170,7 +170,7 @@ fn transparent_background_keeps_alpha_for_every_look() {
         }
         // Premultiplied everywhere: no colour where there is no coverage,
         // which is what a background-coloured fringe would look like.
-        for px in image.chunks_exact(4) {
+        for px in image.as_chunks::<4>().0 {
             for c in &px[..3] {
                 assert!(*c <= px[3], "{}: premultiplied pixel {px:?}", look.name);
             }
@@ -191,7 +191,7 @@ fn transparent_edges_have_no_dark_or_background_fringe() {
     let molecule = atoms(&[Vec3::new(0.0, 0.0, 0.0)]);
     let image = render(&state, look, &molecule, [0.0, 0.0, 0.0, 0.0]);
     let mut edge_pixels = 0;
-    for px in image.chunks_exact(4) {
+    for px in image.as_chunks::<4>().0 {
         let a = px[3];
         if a == 0 || a == 255 {
             continue;

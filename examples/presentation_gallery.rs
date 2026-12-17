@@ -69,7 +69,7 @@ fn replicate(base: &Molecule, copies: usize, place: impl Fn(usize, Vec3) -> Vec3
     let mut units = Vec::with_capacity(n * copies);
     for k in 0..copies {
         for atom in &base.atoms {
-            let mut a = atom.clone();
+            let mut a = *atom;
             a.position = place(k, atom.position);
             atoms.push(a);
             units.push(k);
@@ -470,8 +470,11 @@ fn frame_camera(sample: &Sample, aspect: f32) -> OrbitalCamera {
     camera
 }
 
+/// The current colours, and per-view colour overrides.
+type ViewColours = (Vec<[f32; 4]>, Vec<Option<Vec<[f32; 4]>>>);
+
 /// Colours for every view given the sample and colouring mode.
-fn colours(sample: &Sample, unit_mode: bool) -> (Vec<[f32; 4]>, Vec<Option<Vec<[f32; 4]>>>) {
+fn colours(sample: &Sample, unit_mode: bool) -> ViewColours {
     let m = &sample.molecule;
     let current: Vec<[f32; 4]> = if unit_mode {
         sample.units.iter().map(|&u| app_palette_color(u)).collect()
@@ -498,7 +501,7 @@ fn colours(sample: &Sample, unit_mode: bool) -> (Vec<[f32; 4]>, Vec<Option<Vec<[
 // ---------------------------------------------------------------------------
 
 fn unpremultiply(rgba: &mut [u8]) {
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a == 0 || a == 255 {
             continue;
@@ -705,7 +708,7 @@ fn headless_export(dir: &Path, w: u32, h: u32, only: Option<String>) -> Result<(
 /// program or image viewer does it), returned opaque.
 fn composite_over(px: &[u8], bg: [u8; 3]) -> Vec<u8> {
     let mut out = Vec::with_capacity(px.len());
-    for p in px.chunks_exact(4) {
+    for p in px.as_chunks::<4>().0 {
         let a = p[3] as f32 / 255.0;
         for c in 0..3 {
             out.push((p[c] as f32 * a + bg[c] as f32 * (1.0 - a)).round() as u8);
@@ -813,7 +816,7 @@ struct GalleryApp {
     export_dir: String,
     status: String,
     revision: u64,
-    colors: (Vec<[f32; 4]>, Vec<Option<Vec<[f32; 4]>>>),
+    colors: ViewColours,
     mask: Option<Vec<bool>>,
 }
 

@@ -109,10 +109,12 @@ fn main() {
             let mut renderer = OffscreenRenderer::new();
             renderer.set_render_style(style);
             renderer.ensure_resources(&state, width, height).unwrap();
-            let mut camera = OrbitalCamera::default();
-            camera.center = center;
-            camera.radius = radius * 2.2;
-            camera.far = radius * 10.0 + 100.0;
+            let mut camera = OrbitalCamera {
+                center,
+                radius: radius * 2.2,
+                far: radius * 10.0 + 100.0,
+                ..Default::default()
+            };
             camera.set_aspect(width as f32 / height as f32);
 
             let mut times = Vec::with_capacity(frames);
