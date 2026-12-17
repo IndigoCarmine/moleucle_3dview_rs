@@ -34,7 +34,8 @@ impl Default for AxesState {
 /// universal colour convention (X red, Y green, Z blue), each capped with a
 /// small ball marking its positive direction.
 ///
-/// Drawn on the triangle pipeline so it stands out against wireframe geometry.
+/// Shafts and balls are ray-traced impostors, so the triad is solid and lit
+/// and stands out against wireframe geometry.
 pub struct AxesRender;
 
 impl AxesRender {
@@ -58,7 +59,7 @@ impl AdditionalRender for AxesRender {
     }
 
     fn gpu_pipeline(&self) -> GpuPipeline {
-        GpuPipeline::Triangles
+        GpuPipeline::CylinderImpostor
     }
 
     fn update_scene(&self, scene: &mut Scene, frame_state: &RenderFrameState<'_>) {

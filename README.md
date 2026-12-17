@@ -9,12 +9,14 @@ is just another widget inside an ordinary egui layout, not a separate window.
 
 ## Features
 
-- **Four render styles**: ball-and-stick, ball-only, wireframe, and ray-traced sphere
-  impostors (`Circles`).
-- **Scales to MD-sized systems**: geometry is cached and only rebuilt when an input
-  actually changes; above ~58k atoms the mesh styles fall back automatically to the
-  instanced impostor pipeline, with bonds drawn as instanced cylinders. Systems of
-  several million atoms render.
+- **Three render styles**: ball-and-stick, wireframe, and sphere impostors
+  (`Circles`; per-atom radii give space-filling spheres). Balls and sticks are
+  ray-traced impostors, not triangle meshes: perfectly round at any zoom, with
+  exact per-pixel depth where they meet. The former `BallOnly` is deprecated and
+  drawn as `Circles`.
+- **Scales to MD-sized systems**: every atom and bond is a few bytes of instance
+  data, cached and only rebuilt when an input actually changes. Systems of several
+  million atoms render.
 - **Trajectory playback**: `update_positions` moves atoms in place, keeping bonds,
   metadata and the camera, and re-uploads only the position-dependent buffers.
 - **Periodic boundary conditions**: `set_periodic_images` tiles the molecule
@@ -30,14 +32,13 @@ is just another widget inside an ordinary egui layout, not a separate window.
   fly: the cursor is grabbed, moving the mouse turns the camera, **W/A/S/D** move,
   **Space** (or **Enter**) rises, **Shift+Space** descends, and **Esc** returns to orbiting
   without the view jumping. Tune or disable it with `FlySettings`.
-- **Level of detail**: an optional background worker lowers mesh resolution with
-  camera distance (`LodSettings`).
 - **Transparency**: per-molecule opacity and per-atom RGBA, drawn in a two-phase
   opaque-then-translucent pass.
 - **Picking**: CPU ray picking for atoms and bonds, surfaced as viewport events.
 - **Overlays**: implement `AdditionalRender` to draw your own geometry in the same
-  pass — spheres, cylinders and raw meshes, on the triangle, wireframe or impostor
-  pipeline. Ships with a selected-atom highlight and a debug-ray overlay.
+  pass — ray-traced spheres and cylinders, and raw meshes on the triangle or
+  wireframe pipeline. Ships with selection, atom-group, atom-pair, simulation-cell,
+  axes, sphere-set, point-cloud and debug-ray overlays.
 - **Image export**: `render_image` renders off-screen at an arbitrary size with
   optional region cropping and supersampling, independent of the on-screen viewport.
 - **File formats**: `.mol2`, `.pdb` and GROMACS `.gro` loaders, plus `AtomRecord`
@@ -94,8 +95,8 @@ it only when driving `OffscreenRenderer` directly.
 
 ## Running the example
 
-`examples/simple_viewer.rs` is a complete eframe app with a style picker, LOD sliders
-and transparency controls.
+`examples/simple_viewer.rs` is a complete eframe app with a style picker and
+transparency controls (its LOD sliders drive the deprecated, inert mesh settings).
 
 ```bash
 cargo run --example simple_viewer            # loads A.pdb from the crate root

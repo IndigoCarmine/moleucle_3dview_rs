@@ -113,9 +113,9 @@ impl Default for SimulationCellState {
     }
 }
 
-/// Draws the twelve edges of [`SimulationCellState`] as thin cylinders on the
-/// wireframe pipeline, so the box reads as an outline at any zoom without
-/// occluding the structure inside it.
+/// Draws the twelve edges of [`SimulationCellState`] as thin ray-traced
+/// cylinders, so the box reads as an outline at any zoom without occluding the
+/// structure inside it.
 pub struct SimulationCellRender {
     color: (f32, f32, f32),
     edge_radius: f32,
@@ -151,7 +151,7 @@ impl AdditionalRender for SimulationCellRender {
     }
 
     fn gpu_pipeline(&self) -> GpuPipeline {
-        GpuPipeline::Wireframe
+        GpuPipeline::CylinderImpostor
     }
 
     fn update_scene(&self, scene: &mut Scene, frame_state: &RenderFrameState<'_>) {

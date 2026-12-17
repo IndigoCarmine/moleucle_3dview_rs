@@ -2,9 +2,10 @@ use crate::frame_state::RenderFrameState;
 use crate::overlays::{SelectedAtomRender, SelectedAtomRenderState};
 
 use crate::render_state::{new_shared_states, set_state_by_type, SharedRenderStates};
+use crate::renderer::MoleculeRenderer;
 use crate::{
     camera, offscreen_renderer::LodSettings, Camera, Molecule, MoleculeViewer, OffscreenRenderer,
-    RenderStyle,
+    Outline, RenderStyle,
 };
 use eframe::egui::{self, Key, PointerButton, Sense, ViewportCommand};
 use lin_alg::f32::{Mat4, Vec3};
@@ -50,12 +51,12 @@ pub struct ImageExportRequest {
     /// scaled size would exceed the device's maximum texture dimension.
     pub supersample: u32,
     /// Sphere/cylinder mesh resolution to force for this render, or `None` to
-    /// reuse whatever the interactive view is on.
+    /// reuse whatever the interactive view is on. The previous value is
+    /// restored afterwards.
     ///
-    /// Worth setting for an export: the interactive view runs a LOD that drops
-    /// the resolution while the camera moves, and geometry that looks fine in a
-    /// few hundred pixels is visibly faceted once blown up to a couple of
-    /// thousand. The previous value is restored afterwards.
+    /// Only renderers that tessellate care. [`OffscreenRenderer`] draws every
+    /// atom and bond as an exact ray-traced impostor and ignores it: an export
+    /// is never faceted, at any size.
     pub mesh_resolution: Option<usize>,
 }
 
@@ -105,6 +106,33 @@ fn region_crop_matrix(region: [f32; 4]) -> Mat4 {
         0.0, 0.0, 1.0, 0.0, //
         ox, oy, 0.0, 1.0,
     ])
+}
+
+/// How much larger the molecule is, in render-target pixels, in an export
+/// rendered `render_h` pixels tall than in the on-screen view `screen_h` pixels
+/// tall — the factor a pixel-width [`Outline`] (the `Circles` rim and the mesh
+/// styles' hull alike) has to grow by to look the same.
+///
+/// On-screen sizes scale with the projection's y axis, which the export shares
+/// with the screen except for the crop to `region`: framing `region` magnifies
+/// by `1 / (y1 - y0)` on top of the size change. With no on-screen view yet
+/// (`screen_h == 0`) only the supersampling `factor` is compensated, so the
+/// box filter does not thin the rim.
+fn export_outline_scale(
+    render_h: u32,
+    factor: u32,
+    screen_h: u32,
+    region: Option<[f32; 4]>,
+) -> f32 {
+    if screen_h == 0 {
+        return factor.max(1) as f32;
+    }
+    let region_h = region.map_or(1.0, |[_, y0, _, y1]| (y1 - y0).abs());
+    let shown_h = screen_h as f32 * region_h;
+    if !(shown_h.is_finite() && shown_h > 0.0) {
+        return factor.max(1) as f32;
+    }
+    render_h as f32 / shown_h
 }
 
 /// Box-filter `src` down by `factor` in both axes, staying in premultiplied
@@ -243,7 +271,7 @@ impl ActiveCamera {
         matches!(self, Self::Fly { .. })
     }
 
-    fn to_fly(&mut self) {
+    fn switch_to_fly(&mut self) {
         if let Self::Orbital(orbital) = self {
             *self = Self::Fly {
                 cam: camera::FlyCamera::from_orbital(orbital),
@@ -252,7 +280,7 @@ impl ActiveCamera {
         }
     }
 
-    fn to_orbital(&mut self) {
+    fn switch_to_orbital(&mut self) {
         if let Self::Fly { cam, orbit_radius } = self {
             *self = Self::Orbital(camera::OrbitalCamera::from_fly(cam, *orbit_radius));
         }
@@ -260,7 +288,7 @@ impl ActiveCamera {
 
     /// The orbital camera, leaving fly mode first if needed.
     fn orbital_mut(&mut self) -> &mut camera::OrbitalCamera {
-        self.to_orbital();
+        self.switch_to_orbital();
         match self {
             Self::Orbital(cam) => cam,
             Self::Fly { .. } => unreachable!("just converted to orbital"),
@@ -284,14 +312,22 @@ struct HoverPickKey {
     geometry_revision: u64,
 }
 
-pub struct InteractiveMoleculeViewport {
+/// The camera, the mouse handling, the renderer and the overlay list of one
+/// molecule view.
+///
+/// Generic over the renderer: the default, [`OffscreenRenderer`], is the fast
+/// interactive one, so code that names plain `InteractiveMoleculeViewport`
+/// keeps using it unchanged. [`Self::with_renderer`] plugs in any other
+/// [`MoleculeRenderer`], e.g. [`crate::PresentationRenderer`]. Dispatch is
+/// static, so the abstraction costs nothing per frame.
+pub struct InteractiveMoleculeViewport<R: MoleculeRenderer = OffscreenRenderer> {
     viewer: MoleculeViewer,
     camera: ActiveCamera,
     fly_settings: FlySettings,
     /// Whether the cursor is currently hidden and grabbed for fly mode, so the
     /// grab is released exactly once however fly mode ends.
     cursor_grabbed: bool,
-    offscreen: OffscreenRenderer,
+    offscreen: R,
     shared_states: SharedRenderStates,
     /// Events raised during [`Self::show`], waiting to be drained by the host.
     events: Vec<ViewPortEvent>,
@@ -302,14 +338,26 @@ pub struct InteractiveMoleculeViewport {
     /// pointer over a still scene reuses the answer instead of re-running the
     /// ray test.
     last_hover_pick: Option<(HoverPickKey, Option<usize>)>,
+    /// The molecule's bounding sphere and the viewer revision it was measured
+    /// at, so fitting the clip planes every frame costs O(atoms) only when the
+    /// geometry changed.
+    molecule_bounds: Option<(u64, Option<(Vec3, f32)>)>,
 }
 
 impl InteractiveMoleculeViewport {
     pub fn new() -> Self {
+        Self::with_renderer(OffscreenRenderer::new())
+    }
+}
+
+impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
+    /// A viewport drawing through `renderer`. Registers the selected-atom
+    /// overlay on it, exactly as [`InteractiveMoleculeViewport::new`] does.
+    pub fn with_renderer(mut renderer: R) -> Self {
         let viewer = MoleculeViewer::new();
         let shared_states = new_shared_states();
-        let mut offscreen = OffscreenRenderer::new();
-        offscreen.add_additional_render(Box::new(SelectedAtomRender::new()));
+        renderer.add_additional_render(Box::new(SelectedAtomRender::new()));
+        let offscreen = renderer;
 
         Self {
             viewer,
@@ -321,7 +369,18 @@ impl InteractiveMoleculeViewport {
             events: Vec::new(),
             hovered_atom: None,
             last_hover_pick: None,
+            molecule_bounds: None,
         }
+    }
+
+    /// The renderer this viewport draws through.
+    pub fn renderer(&self) -> &R {
+        &self.offscreen
+    }
+
+    /// Mutable access to the renderer, for renderer-specific settings.
+    pub fn renderer_mut(&mut self) -> &mut R {
+        &mut self.offscreen
     }
 
     /// Expose a way to add an AdditionalRender to the internal viewer from callers.
@@ -404,9 +463,9 @@ impl InteractiveMoleculeViewport {
     /// Turning it on does nothing while [`FlySettings::enabled`] is false.
     pub fn set_fly_mode(&mut self, on: bool) {
         if on && self.fly_settings.enabled {
-            self.camera.to_fly();
+            self.camera.switch_to_fly();
         } else if !on {
-            self.camera.to_orbital();
+            self.camera.switch_to_orbital();
         }
     }
 
@@ -417,7 +476,7 @@ impl InteractiveMoleculeViewport {
     pub fn set_fly_settings(&mut self, settings: FlySettings) {
         self.fly_settings = settings;
         if !settings.enabled {
-            self.camera.to_orbital();
+            self.camera.switch_to_orbital();
         }
     }
 
@@ -491,13 +550,39 @@ impl InteractiveMoleculeViewport {
     /// are never clipped by a fixed far plane. Leaves the planes alone when
     /// there is nothing to draw.
     fn fit_clip_planes(&mut self) {
-        if let Some((center, radius)) = self.offscreen.scene_bounding_sphere(
-            self.viewer.molecule.as_ref(),
-            self.viewer.revision(),
-            self.viewer.periodic_images(),
-        ) {
+        if let Some((center, radius)) = self.scene_bounding_sphere() {
             self.camera.get_mut().fit_clip_planes(center, radius);
         }
+    }
+
+    /// A sphere containing everything the whole scene draws: every periodic
+    /// image of the molecule plus the renderer's overlays (as of the last
+    /// frame, see [`MoleculeRenderer::overlay_bounding_sphere`]).
+    fn scene_bounding_sphere(&mut self) -> Option<(Vec3, f32)> {
+        let revision = self.viewer.revision();
+        let molecule = match self.molecule_bounds {
+            Some((cached, sphere)) if cached == revision => sphere,
+            _ => {
+                let sphere = crate::renderer::molecule_bounding_sphere(self.viewer.molecule.as_ref());
+                self.molecule_bounds = Some((revision, sphere));
+                sphere
+            }
+        };
+        let (center, radius) =
+            crate::renderer::merge_spheres(molecule, self.offscreen.overlay_bounding_sphere())?;
+        // Each image is the primary cell rigidly translated, so the tiling's
+        // extent is the primary radius plus the farthest translation.
+        let reach = self
+            .viewer
+            .periodic_images()
+            .map(|images| {
+                images
+                    .translations()
+                    .map(|t| t.magnitude())
+                    .fold(0.0_f32, f32::max)
+            })
+            .unwrap_or(0.0);
+        Some((center, radius + reach))
     }
 
     pub fn set_state_by_type<T: 'static + Send + Sync>(&mut self, state: T) {
@@ -526,6 +611,24 @@ impl InteractiveMoleculeViewport {
 
     pub fn set_render_style(&mut self, render_style: RenderStyle) {
         self.offscreen.set_render_style(render_style);
+    }
+
+    /// The silhouette outline drawn around the molecule's atoms and bonds, if
+    /// any.
+    pub fn outline(&self) -> Option<Outline> {
+        self.offscreen.outline()
+    }
+
+    /// Draw a line along the silhouettes of the molecule's atoms and bonds in
+    /// [`RenderStyle::Circles`] and [`RenderStyle::BallStick`] (ignored in
+    /// [`RenderStyle::Wireframe`]), or
+    /// `None` (the default) for none. Overlays are never outlined. See
+    /// [`Outline`] and [`OffscreenRenderer::set_outline`].
+    ///
+    /// The interactive view renders at egui points, so `width_px` is in points
+    /// on screen; [`Self::render_image`] rescales it to match.
+    pub fn set_outline(&mut self, outline: Option<Outline>) {
+        self.offscreen.set_outline(outline);
     }
 
     /// Current whole-molecule opacity (`0.0..=1.0`).
@@ -606,6 +709,18 @@ impl InteractiveMoleculeViewport {
 
         let previous_size = self.offscreen.size();
         let previous_mesh = self.offscreen.mesh_resolution();
+        // The outline width is in render-target pixels, and the export target
+        // is magnified over the on-screen one (larger size, supersampling, a
+        // cropped region). Scale the line by the same factor so the export
+        // shows the outline the user saw instead of a hairline.
+        let previous_outline = self.offscreen.outline();
+        if let Some(outline) = previous_outline {
+            let scale = export_outline_scale(render_h, factor, previous_size.1, request.region);
+            self.offscreen.set_outline(Some(Outline {
+                width_px: outline.width_px * scale,
+                ..outline
+            }));
+        }
         if let Some(resolution) = request.mesh_resolution {
             // Lock the LOD first: it runs at the top of the render and would
             // otherwise put its own resolution back before anything is drawn.
@@ -666,6 +781,7 @@ impl InteractiveMoleculeViewport {
             self.offscreen.set_mesh_resolution(previous_mesh);
             self.offscreen.set_lod_locked(false);
         }
+        self.offscreen.set_outline(previous_outline);
         if previous_size.0 > 0 && previous_size.1 > 0 {
             let _ = self
                 .offscreen
@@ -757,6 +873,9 @@ impl InteractiveMoleculeViewport {
 
         let ctx = ui.ctx();
         self.handle_interaction(ctx, &response);
+        if self.offscreen.wants_refinement() {
+            ctx.request_repaint();
+        }
         Ok(())
     }
 
@@ -789,10 +908,10 @@ impl InteractiveMoleculeViewport {
 
         if self.camera.is_fly() {
             if toggle || escape || !window_focused || !self.fly_settings.enabled {
-                self.camera.to_orbital();
+                self.camera.switch_to_orbital();
             }
         } else if toggle && response.hovered() && !typing && self.fly_settings.enabled {
-            self.camera.to_fly();
+            self.camera.switch_to_fly();
         }
 
         self.sync_cursor_grab(ctx, response);
@@ -803,12 +922,7 @@ impl InteractiveMoleculeViewport {
         // Speed scales with the scene so a small molecule and a big solvated
         // box take the same time to cross.
         let scene_radius = self
-            .offscreen
-            .scene_bounding_sphere(
-                self.viewer.molecule.as_ref(),
-                self.viewer.revision(),
-                self.viewer.periodic_images(),
-            )
+            .scene_bounding_sphere()
             .map(|(_, radius)| radius)
             .filter(|r| r.is_finite() && *r > 1e-3);
 
@@ -998,6 +1112,41 @@ impl Default for InteractiveMoleculeViewport {
 mod tests {
     use super::*;
     use lin_alg::f32::Vec4;
+
+    #[test]
+    fn export_outline_scale_follows_the_magnification_over_the_screen() {
+        // Same height, no supersampling: unchanged.
+        assert_eq!(export_outline_scale(600, 1, 600, None), 1.0);
+        // 2x supersampling of a same-size export: the box filter halves the
+        // rim again, so it is drawn twice as wide.
+        assert_eq!(export_outline_scale(1200, 2, 600, None), 2.0);
+        // A 1080 px export of a 540 px view, supersampled 2x.
+        assert_eq!(export_outline_scale(2160, 2, 540, None), 4.0);
+        // Framing the top half of the view magnifies it 2x on top.
+        let half = Some([0.0, 0.0, 1.0, 0.5]);
+        assert_eq!(export_outline_scale(600, 1, 600, half), 2.0);
+        // No on-screen view yet: compensate the supersampling only.
+        assert_eq!(export_outline_scale(2160, 2, 0, None), 2.0);
+        // A degenerate region does not produce an infinite width.
+        let flat = Some([0.0, 0.5, 1.0, 0.5]);
+        assert_eq!(export_outline_scale(600, 3, 600, flat), 3.0);
+    }
+
+    #[test]
+    fn viewport_has_no_outline_by_default_and_forwards_it() {
+        let mut viewport = InteractiveMoleculeViewport::new();
+        assert_eq!(viewport.outline(), None);
+
+        let outline = Outline {
+            width_px: 2.0,
+            color: [0.1, 0.2, 0.3],
+        };
+        viewport.set_outline(Some(outline));
+        assert_eq!(viewport.outline(), Some(outline));
+
+        viewport.set_outline(None);
+        assert_eq!(viewport.outline(), None);
+    }
 
     /// Push a clip-space point through a crop matrix and return its NDC.
     fn ndc_after(region: [f32; 4], clip: Vec4) -> (f32, f32) {

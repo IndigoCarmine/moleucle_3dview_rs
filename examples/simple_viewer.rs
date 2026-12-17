@@ -5,7 +5,9 @@ use moleucle_3dview_rs::SelectedAtomRenderState;
 use moleucle_3dview_rs::frame_state::RenderFrameState;
 use moleucle_3dview_rs::render_state::{get_state_clone_by_type, set_state_by_type};
 use moleucle_3dview_rs::{default_color_fn, AdditionalRender, Scene};
-use moleucle_3dview_rs::{InteractiveMoleculeViewport, Molecule, RenderStyle, ViewPortEvent};
+use moleucle_3dview_rs::{
+    InteractiveMoleculeViewport, Molecule, Outline, RenderStyle, ViewPortEvent,
+};
 use std::path::Path;
 
 
@@ -321,10 +323,21 @@ impl eframe::App for SimpleViewerApp {
                 ui.label("Style:");
                 let mut style = self.viewport.render_style();
                 ui.selectable_value(&mut style, RenderStyle::BallStick, "BallStick");
-                ui.selectable_value(&mut style, RenderStyle::BallOnly, "BallOnly");
                 ui.selectable_value(&mut style, RenderStyle::Circles, "Circles");
                 ui.selectable_value(&mut style, RenderStyle::Wireframe, "Wireframe");
                 self.viewport.set_render_style(style);
+            });
+            ui.horizontal(|ui| {
+                let mut outline = self.viewport.outline();
+                let mut enabled = outline.is_some();
+                ui.checkbox(&mut enabled, "Outline (Circles / Ball & Stick / Ball only)");
+                if enabled {
+                    let o = outline.get_or_insert_with(Outline::default);
+                    ui.add(egui::Slider::new(&mut o.width_px, 0.5..=6.0).text("px"));
+                } else {
+                    outline = None;
+                }
+                self.viewport.set_outline(outline);
             });
 
             ui.separator();

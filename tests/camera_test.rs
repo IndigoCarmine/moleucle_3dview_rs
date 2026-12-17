@@ -81,11 +81,13 @@ fn inside_depth_range(cam: &OrbitalCamera, p: Vec3) -> bool {
 
 #[test]
 fn fit_clip_planes_keeps_a_distant_scene_inside_the_depth_range() {
-    let mut cam = OrbitalCamera::default();
     // A 500 nm system framed from 1000 nm away: far past the old fixed
     // 100 nm far plane.
-    cam.center = Vec3::new_zero();
-    cam.radius = 1000.0;
+    let mut cam = OrbitalCamera {
+        center: Vec3::new_zero(),
+        radius: 1000.0,
+        ..OrbitalCamera::default()
+    };
     cam.fit_clip_planes(Vec3::new_zero(), 500.0);
 
     let forward = cam.target() - cam.position();
@@ -99,9 +101,11 @@ fn fit_clip_planes_keeps_a_distant_scene_inside_the_depth_range() {
 
 #[test]
 fn fit_clip_planes_inside_the_scene_keeps_a_usable_depth_ratio() {
-    let mut cam = OrbitalCamera::default();
-    cam.center = Vec3::new_zero();
-    cam.radius = 1.0;
+    let mut cam = OrbitalCamera {
+        center: Vec3::new_zero(),
+        radius: 1.0,
+        ..OrbitalCamera::default()
+    };
     cam.fit_clip_planes(Vec3::new_zero(), 200.0);
 
     assert!(cam.near > 0.0);
@@ -116,9 +120,11 @@ fn approx_vec(a: Vec3, b: Vec3, eps: f32) -> bool {
 }
 
 fn tilted_orbital() -> OrbitalCamera {
-    let mut cam = OrbitalCamera::default();
-    cam.center = Vec3::new(1.0, -2.0, 3.0);
-    cam.radius = 7.5;
+    let mut cam = OrbitalCamera {
+        center: Vec3::new(1.0, -2.0, 3.0),
+        radius: 7.5,
+        ..OrbitalCamera::default()
+    };
     cam.orbit(0.4, -0.3);
     cam
 }
@@ -181,8 +187,10 @@ fn fly_translate_local_moves_along_camera_axes() {
 
 #[test]
 fn fit_clip_planes_works_for_the_fly_camera() {
-    let mut fly = FlyCamera::default();
-    fly.position = Vec3::new(0.0, 0.0, -1000.0);
+    let mut fly = FlyCamera {
+        position: Vec3::new(0.0, 0.0, -1000.0),
+        ..FlyCamera::default()
+    };
     fly.fit_clip_planes(Vec3::new_zero(), 50.0);
     assert!(fly.near > 900.0 && fly.far > 1050.0, "{} {}", fly.near, fly.far);
 }

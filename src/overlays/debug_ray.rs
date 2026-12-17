@@ -2,9 +2,9 @@
 
 use crate::frame_state::RenderFrameState;
 use crate::render_state::with_state_by_type;
-use crate::scene_types::{Entity, Scene};
-use crate::AdditionalRender;
-use lin_alg::f32::{Quaternion, Vec3};
+use crate::scene_types::Scene;
+use crate::{AdditionalRender, GpuPipeline};
+use lin_alg::f32::Vec3;
 
 #[derive(Clone)]
 pub struct DebugRenderState {
@@ -52,6 +52,10 @@ impl DebugRenderState {
 pub struct DebugRender {}
 
 impl AdditionalRender for DebugRender {
+    fn gpu_pipeline(&self) -> GpuPipeline {
+        GpuPipeline::CylinderImpostor
+    }
+
     fn update_scene(&self, scene: &mut Scene, frame: &RenderFrameState<'_>) {
         let Some(states) = frame.shared_states else {
             return;
@@ -66,29 +70,10 @@ impl AdditionalRender for DebugRender {
             return;
         };
 
-        // Draw debug ray as a thin cylinder
+        // Draw the ray as a thin ray-traced cylinder.
         let (origin, direction) = ray;
-
-        // Normalize direction
-        let normalized_dir = direction.to_normalized();
-        let ray_radius = 0.05; // Thin cylinder for visualization
-
-        // Calculate midpoint of the ray
-        let ray_end = origin + normalized_dir * ray_length;
-        let midpoint = (origin + ray_end) * 0.5;
-
-        let ray_idx = scene.unit_cylinder_mesh(8);
-
-        // Quaternion to rotate from Y-axis (default cylinder orientation) to ray direction
-        let up = Vec3::new(0.0, 1.0, 0.0);
-        let orientation = Quaternion::from_unit_vecs(up, normalized_dir);
-
-        // Create entity with proper scaling
-        let mut ray_entity = Entity::new(ray_idx, midpoint, orientation, 1.0, ray_color, 0.1);
-
-        // Apply scale_partial to set cylinder dimensions
-        // X and Z are radii, Y is length
-        ray_entity.scale_partial = Some(Vec3::new(ray_radius, ray_length, ray_radius));
-        scene.entities.push(ray_entity);
+        let ray_radius = 0.05;
+        let ray_end = origin + direction.to_normalized() * ray_length;
+        self.add_cylinder(scene, origin, ray_end, ray_radius, ray_color);
     }
 }
