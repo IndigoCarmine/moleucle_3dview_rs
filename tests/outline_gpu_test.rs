@@ -1,7 +1,6 @@
 //! Renders molecules off-screen with and without an [`Outline`] and compares
-//! the pixels: one `Circles` atom, and a two-atom ball-and-stick (and
-//! ball-only) molecule, alone, as periodic images, and among tens of thousands
-//! of atoms. Every style draws the outline the same way: a dark rim of the
+//! the pixels: one `Circles` atom, and a two-atom ball-and-stick molecule,
+//! alone, as periodic images, and among tens of thousands of atoms. Every style draws the outline the same way: a dark rim of the
 //! requested width inside each ray-traced ball's and stick's silhouette.
 //!
 //! Needs a wgpu adapter (a software one such as WARP or llvmpipe will do). When
@@ -400,30 +399,29 @@ fn ballstick_outline_is_a_rim_of_constant_width_inside_balls_and_stick() {
     assert_only_an_inner_dark_band_changed(&plain, &outlined, width as i32 + 1, Some(band));
 }
 
-/// `BallOnly` draws the same ray-traced balls, so it gets the same rim.
+/// `BallOnly` is withdrawn and drawn exactly as `Circles`: the same pixels,
+/// plain and outlined.
 #[test]
-fn ballonly_outline_is_a_rim_inside_each_ball() {
+#[allow(deprecated)]
+fn ballonly_renders_exactly_as_circles() {
     let Some(state) = render_state() else {
         return;
     };
     let (molecule, radii, colors) = dimer(0);
-    let shot = Shot {
-        molecule: &molecule,
-        style: RenderStyle::BallOnly,
-        camera: close_camera(0.8),
-        radii: &radii,
-        colors: &colors,
-        images: None,
-    };
-    let (plain, outlined, plain_again) = render_three(&state, &shot, black(OUTLINE_PX));
-    assert_eq!(plain, plain_again);
-
-    let (left_x, cy) = project(&shot.camera, Vec3::new(-HALF_BOND, 0.0, 0.0));
-    assert_rim_on_column("left ball", &plain, &outlined, left_x, 0..cy, OUTLINE_PX as u32);
-    assert_eq!(rgba(&plain, left_x, cy), rgba(&outlined, left_x, cy));
-    // No stick: the gap between the balls stays background.
-    assert!(is_background(&outlined, SIZE / 2, cy));
-    assert_only_an_inner_dark_band_changed(&plain, &outlined, OUTLINE_PX as i32 + 1, None);
+    let [ball_only, circles] = [RenderStyle::BallOnly, RenderStyle::Circles].map(|style| {
+        let shot = Shot {
+            molecule: &molecule,
+            style,
+            camera: close_camera(0.8),
+            radii: &radii,
+            colors: &colors,
+            images: None,
+        };
+        render_three(&state, &shot, black(OUTLINE_PX))
+    });
+    assert!(ball_only.0 == circles.0, "plain images differ");
+    assert!(ball_only.1 == circles.1, "outlined images differ");
+    assert!(circles.0 != circles.1, "the outline drew nothing");
 }
 
 /// The rim is part of every impostor fragment, so each periodic image

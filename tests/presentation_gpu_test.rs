@@ -177,6 +177,7 @@ fn the_viewport_exports_through_the_presentation_renderer() {
         return;
     };
     let mut viewport = InteractiveMoleculeViewport::with_renderer(PresentationRenderer::new());
+    #[allow(deprecated)]
     viewport.set_render_style(moleucle_3dview_rs::RenderStyle::BallOnly);
     viewport.set_molecule(atoms(&[Vec3::new(0.0, 0.0, 0.0)]));
     viewport.set_atom_radii(Some(vec![1.5]));

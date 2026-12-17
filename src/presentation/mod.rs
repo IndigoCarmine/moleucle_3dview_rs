@@ -78,7 +78,9 @@ impl PresentationStyle {
     }
 
     /// The presentation style standing in for one of the interactive
-    /// renderer's styles.
+    /// renderer's styles. (The withdrawn `BallOnly` still names the spheres
+    /// style here; this renderer draws it itself.)
+    #[allow(deprecated)]
     pub fn from_render_style(style: RenderStyle) -> Self {
         match style {
             RenderStyle::BallStick | RenderStyle::Circles => Self::BallAndStick,
@@ -88,6 +90,7 @@ impl PresentationStyle {
     }
 
     /// The interactive renderer's closest style.
+    #[allow(deprecated)]
     pub fn to_render_style(self) -> RenderStyle {
         match self {
             Self::BallAndStick => RenderStyle::BallStick,
@@ -1272,6 +1275,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn render_style_round_trips_through_the_trait() {
         let mut r = PresentationRenderer::new();
         for style in [

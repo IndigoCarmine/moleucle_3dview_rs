@@ -9,9 +9,11 @@ is just another widget inside an ordinary egui layout, not a separate window.
 
 ## Features
 
-- **Four render styles**: ball-and-stick, ball-only, wireframe, and sphere impostors
-  (`Circles`). Balls and sticks are ray-traced impostors, not triangle meshes:
-  perfectly round at any zoom, with exact per-pixel depth where they meet.
+- **Three render styles**: ball-and-stick, wireframe, and sphere impostors
+  (`Circles`; per-atom radii give space-filling spheres). Balls and sticks are
+  ray-traced impostors, not triangle meshes: perfectly round at any zoom, with
+  exact per-pixel depth where they meet. The former `BallOnly` is deprecated and
+  drawn as `Circles`.
 - **Scales to MD-sized systems**: every atom and bond is a few bytes of instance
   data, cached and only rebuilt when an input actually changes. Systems of several
   million atoms render.

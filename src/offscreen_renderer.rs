@@ -116,7 +116,14 @@ pub enum RenderStyle {
     /// van der Waals radius, joined by ray-traced cylinder impostors coloured
     /// half and half like the atoms they join.
     BallStick,
-    /// Space-filling ray-traced spheres at the van der Waals radius, no bonds.
+    /// **Withdrawn**: drawn exactly as [`RenderStyle::Circles`] (same pipeline,
+    /// same radii, per-atom radii included).
+    ///
+    /// It drew space-filling exact spheres at the van der Waals radius, which
+    /// overlap so heavily that every hidden layer cost a full shade. The
+    /// variant stays, at its old position, so existing code keeps compiling;
+    /// for van der Waals spheres set per-atom radii on `Circles`.
+    #[deprecated(note = "use RenderStyle::Circles; BallOnly is drawn exactly as Circles")]
     BallOnly,
     /// Sphere impostors at half the van der Waals radius.
     ///
@@ -228,8 +235,7 @@ struct Uniforms {
 /// molecule's atoms (and bonds), for the classic outlined look. Set it with
 /// [`OffscreenRenderer::set_outline`].
 ///
-/// In [`RenderStyle::Circles`], [`RenderStyle::BallOnly`] and
-/// [`RenderStyle::BallStick`] it is a rim along the inside of every sphere's
+/// In [`RenderStyle::Circles`] and [`RenderStyle::BallStick`] it is a rim along the inside of every sphere's
 /// and every stick's silhouette, computed per pixel by the impostor that draws
 /// it. Where a nearer sphere or stick overlaps a farther one, its rim is drawn
 /// over the farther one; a stick running out of a ball covers the ball's rim
@@ -283,7 +289,18 @@ impl Outline {
 /// frame matters: only whether there is a visible outline, and whether the
 /// style has surfaces at all.
 fn outline_rim(outline: Option<Outline>, render_style: RenderStyle) -> bool {
-    outline.is_some_and(|o| o.is_visible()) && render_style != RenderStyle::Wireframe
+    outline.is_some_and(|o| o.is_visible()) && drawn_style(render_style) != RenderStyle::Wireframe
+}
+
+/// The style a frame is actually drawn in: the withdrawn
+/// [`RenderStyle::BallOnly`] is drawn as [`RenderStyle::Circles`], every other
+/// style as itself.
+#[allow(deprecated)]
+fn drawn_style(render_style: RenderStyle) -> RenderStyle {
+    match render_style {
+        RenderStyle::BallOnly => RenderStyle::Circles,
+        style => style,
+    }
 }
 
 /// The `(outline_px, outline_color)` uniform pair for `outline`.
@@ -507,8 +524,8 @@ impl OffscreenRenderer {
     }
 
     /// Draw a line along the silhouettes of the molecule's atoms and bonds in
-    /// [`RenderStyle::Circles`], [`RenderStyle::BallStick`] and
-    /// [`RenderStyle::BallOnly`], or pass `None` (the default) for none. It is
+    /// [`RenderStyle::Circles`] and [`RenderStyle::BallStick`], or pass `None`
+    /// (the default) for none. It is
     /// ignored in [`RenderStyle::Wireframe`], and overlays from additional
     /// renders are never outlined. See [`Outline`] for how it is drawn.
     ///
@@ -693,7 +710,7 @@ impl OffscreenRenderer {
         let color_view = color_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let render_style = self.preference.render_style();
+        let render_style = drawn_style(self.preference.render_style());
         // Every style but Wireframe draws one sphere impostor per atom;
         // BallStick adds one cylinder impostor per bond line. Nothing is
         // tessellated, so the cost is a few bytes per atom whatever the zoom.
@@ -1419,8 +1436,9 @@ impl OffscreenRenderer {
     }
 
     /// Fill `out` with one sphere-impostor instance per visible atom, at the
-    /// radius the active style draws its atoms with. `out`'s capacity is
-    /// reused across frames.
+    /// radius the active style draws its atoms with. `render_style` is the
+    /// [`drawn_style`]. `out`'s capacity is reused across frames.
+    #[allow(deprecated)]
     fn fill_impostor_instances(
         out: &mut Vec<CircleInstance>,
         render_style: RenderStyle,
@@ -1431,7 +1449,7 @@ impl OffscreenRenderer {
         let colors = frame.atom_colors;
         let visible = frame.visible;
         match render_style {
-            RenderStyle::Circles => fill_circle_instances(
+            RenderStyle::Circles | RenderStyle::BallOnly => fill_circle_instances(
                 out,
                 frame.molecule,
                 frame.color_fn,
@@ -1439,16 +1457,6 @@ impl OffscreenRenderer {
                 radii,
                 colors,
                 visible,
-            ),
-            RenderStyle::BallOnly => fill_sphere_instances(
-                out,
-                frame.molecule,
-                frame.color_fn,
-                opacity,
-                radii,
-                colors,
-                visible,
-                |atom| vdw_radius(&atom.element),
             ),
             RenderStyle::BallStick => fill_sphere_instances(
                 out,
@@ -1547,7 +1555,8 @@ impl OffscreenRenderer {
     fn build_geometry_cache_key(&self, frame: &RenderFrameState<'_>) -> GeometryCacheKey {
         GeometryCacheKey {
             geometry_revision: frame.geometry_revision,
-            render_style: self.preference.render_style(),
+            // BallOnly and Circles build the same instances.
+            render_style: drawn_style(self.preference.render_style()),
         }
     }
 }
@@ -1893,8 +1902,10 @@ mod tests {
     }
 
     /// Every surface style is outlined by its impostors' rim; only Wireframe,
-    /// which has no surfaces, is not.
+    /// which has no surfaces, is not. The withdrawn BallOnly is drawn as
+    /// Circles, so it is outlined as Circles.
     #[test]
+    #[allow(deprecated)]
     fn every_surface_style_gets_the_impostor_rim() {
         let outline = Some(Outline::default());
         assert!(outline_rim(outline, RenderStyle::Circles));
@@ -1903,12 +1914,48 @@ mod tests {
         assert!(!outline_rim(outline, RenderStyle::Wireframe));
     }
 
+    /// BallOnly is withdrawn: it draws Circles' instances, at Circles' radii
+    /// (per-atom overrides included), and shares Circles' cached upload.
+    #[test]
+    #[allow(deprecated)]
+    fn ball_only_is_drawn_exactly_as_circles() {
+        assert_eq!(drawn_style(RenderStyle::BallOnly), RenderStyle::Circles);
+        for style in [
+            RenderStyle::BallStick,
+            RenderStyle::Circles,
+            RenderStyle::Wireframe,
+        ] {
+            assert_eq!(drawn_style(style), style);
+        }
+
+        let molecule = chain_with_loner();
+        let radii = [0.3, 0.2, 0.1];
+        for atom_radii in [None, Some(&radii[..])] {
+            let frame = line_frame(&molecule, None).with_atom_attrs(atom_radii, None);
+            let fill = |style| {
+                let mut out = Vec::new();
+                OffscreenRenderer::fill_impostor_instances(&mut out, style, &frame);
+                out.iter()
+                    .map(|i| (i.center, i.radius, i.color))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(fill(RenderStyle::BallOnly), fill(RenderStyle::Circles));
+        }
+
+        let mut viewer = MoleculeViewer::new();
+        viewer.set_molecule(molecule_with(3));
+        let mut renderer = OffscreenRenderer::new();
+        renderer.set_render_style(RenderStyle::Circles);
+        let circles = key_for(&renderer, &viewer);
+        renderer.set_render_style(RenderStyle::BallOnly);
+        assert_eq!(key_for(&renderer, &viewer), circles);
+    }
+
     #[test]
     fn no_outline_runs_no_outline_pass_in_any_style() {
         for style in [
             RenderStyle::Circles,
             RenderStyle::BallStick,
-            RenderStyle::BallOnly,
             RenderStyle::Wireframe,
         ] {
             assert!(!outline_rim(None, style), "{style:?}");
@@ -1922,11 +1969,7 @@ mod tests {
                 width_px,
                 ..Outline::default()
             });
-            for style in [
-                RenderStyle::Circles,
-                RenderStyle::BallStick,
-                RenderStyle::BallOnly,
-            ] {
+            for style in [RenderStyle::Circles, RenderStyle::BallStick] {
                 assert!(!outline_rim(invisible, style), "{style:?} width {width_px}");
             }
         }
@@ -1942,7 +1985,7 @@ mod tests {
         let mut renderer = OffscreenRenderer::new();
         renderer.set_is_low_mode(true);
         renderer.set_outline(Some(Outline::default()));
-        for style in [RenderStyle::BallStick, RenderStyle::BallOnly] {
+        for style in [RenderStyle::BallStick, RenderStyle::Circles] {
             renderer.set_render_style(style);
             assert!(outline_rim(renderer.outline(), renderer.render_style()));
         }

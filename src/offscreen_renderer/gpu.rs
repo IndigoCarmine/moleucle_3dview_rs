@@ -82,7 +82,7 @@ pub(super) struct GpuResources {
     /// atoms while an outline is set. Never used for overlays.
     pub(super) circles_outlined_pipeline: PipelineSet,
     /// Exact ray-traced sphere impostors (`IMPOSTOR_SHADER`'s `vs_sphere`):
-    /// the `BallStick` and `BallOnly` atoms, and overlay spheres in every style
+    /// the `BallStick` atoms, and overlay spheres in every style
     /// but `Circles`.
     pub(super) sphere_pipeline: PipelineSet,
     /// `sphere_pipeline` with a silhouette rim, for the molecule's own atoms.

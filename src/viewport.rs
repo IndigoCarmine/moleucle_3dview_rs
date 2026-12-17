@@ -461,8 +461,8 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
     }
 
     /// Draw a line along the silhouettes of the molecule's atoms and bonds in
-    /// [`RenderStyle::Circles`], [`RenderStyle::BallStick`] and
-    /// [`RenderStyle::BallOnly`] (ignored in [`RenderStyle::Wireframe`]), or
+    /// [`RenderStyle::Circles`] and [`RenderStyle::BallStick`] (ignored in
+    /// [`RenderStyle::Wireframe`]), or
     /// `None` (the default) for none. Overlays are never outlined. See
     /// [`Outline`] and [`OffscreenRenderer::set_outline`].
     ///
