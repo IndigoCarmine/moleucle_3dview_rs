@@ -4,7 +4,7 @@ use crate::atom_radii::vdw_radius;
 use crate::frame_state::RenderFrameState;
 use crate::render_state::with_state_by_type;
 use crate::scene_types::Scene;
-use crate::AdditionalRender;
+use crate::{AdditionalRender, GpuPipeline};
 
 #[derive(Clone)]
 pub struct SelectedAtomRenderState {
@@ -27,10 +27,14 @@ impl SelectedAtomRender {
 }
 
 impl AdditionalRender for SelectedAtomRender {
-    /// Without this every selected atom's UV sphere is tessellated on the CPU
-    /// and re-uploaded on every repaint, at the current mesh resolution.
+    /// Without this every selected atom's sphere is rebuilt and re-uploaded on
+    /// every repaint.
     fn revision(&self, frame: &RenderFrameState<'_>) -> Option<u64> {
         frame.overlay_revision::<SelectedAtomRenderState>()
+    }
+
+    fn gpu_pipeline(&self) -> GpuPipeline {
+        GpuPipeline::SphereImpostor
     }
 
     fn update_scene(&self, scene: &mut Scene, frame: &RenderFrameState<'_>) {
@@ -51,7 +55,7 @@ impl AdditionalRender for SelectedAtomRender {
                 source.color[2],
                 source.color[3],
             );
-            scene.entities.reserve(source.selected_atoms.len());
+            scene.sphere_impostors.reserve(source.selected_atoms.len());
             for atom_idx in &source.selected_atoms {
                 if let Some(atom) = molecule.atoms.get(*atom_idx) {
                     self.add_sphere(
