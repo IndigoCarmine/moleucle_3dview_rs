@@ -192,7 +192,7 @@ impl Look {
             },
             ao: Ao {
                 strength: 0.9,
-                radius_nm: 0.32,
+                radius_nm: 0.4,
             },
             silhouette: Silhouette {
                 width_px: 1.6,
@@ -232,7 +232,7 @@ impl Look {
             },
             ao: Ao {
                 strength: 0.8,
-                radius_nm: 0.32,
+                radius_nm: 0.4,
             },
             silhouette: Silhouette {
                 width_px: 1.4,

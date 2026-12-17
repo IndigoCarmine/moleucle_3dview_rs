@@ -506,8 +506,12 @@ pub(super) fn create(device: &wgpu::Device) -> Gpu {
     }
 }
 
-/// AO is computed at this fraction of the internal resolution per axis.
-pub(super) const AO_DIVISOR: u32 = 2;
+/// AO is computed at half the *output* resolution per axis (at most a
+/// quarter of the internal one): it is blurred anyway, and its cost is then
+/// independent of the supersampling factor.
+pub(super) fn ao_divisor(scale: u32) -> u32 {
+    (2 * scale).clamp(2, 4)
+}
 
 /// The internal (supersampled) targets of one quality level.
 pub(super) struct Targets {
@@ -548,7 +552,8 @@ impl Targets {
         glass: bool,
     ) -> Self {
         let (w, h) = (width * scale, height * scale);
-        let (aw, ah) = (w.div_ceil(AO_DIVISOR).max(1), h.div_ceil(AO_DIVISOR).max(1));
+        let div = ao_divisor(scale);
+        let (aw, ah) = (w.div_ceil(div).max(1), h.div_ceil(div).max(1));
         let tex = |label: &str, format: wgpu::TextureFormat, w: u32, h: u32| {
             device
                 .create_texture(&wgpu::TextureDescriptor {

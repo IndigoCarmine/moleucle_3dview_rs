@@ -739,7 +739,7 @@ impl PresentationRenderer {
                 1.0 / targets.ao_width as f32,
                 1.0 / targets.ao_height as f32,
             ],
-            lin: [r, rn, scale as f32, gpu::AO_DIVISOR as f32],
+            lin: [r, rn, scale as f32, gpu::ao_divisor(scale) as f32],
             ao: [
                 look.ao.radius_nm,
                 look.ao.strength,
