@@ -264,8 +264,19 @@ impl PresentationRenderer {
     /// When `true` (the default), an opaque frame background is replaced by
     /// the look's background. A translucent `clear_color` (transparent export)
     /// is always kept.
+    ///
+    /// With `false` an opaque [`RenderFrameState::clear_color`] is the
+    /// background on screen, whatever the look: the depth cue fades towards
+    /// it and a backdrop shadow (Porcelain, Titanium) darkens it. This is how
+    /// a host shows a look on a background of its own choosing; exports stay
+    /// transparent either way.
     pub fn set_use_look_background(&mut self, enabled: bool) {
         self.use_look_background = enabled;
+    }
+
+    /// See [`Self::set_use_look_background`].
+    pub fn uses_look_background(&self) -> bool {
+        self.use_look_background
     }
 
     pub fn set_quality(&mut self, quality: Quality) {
