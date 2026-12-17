@@ -20,7 +20,7 @@ use egui_wgpu::wgpu;
 use lin_alg::f32::Vec3;
 use moleucle_3dview_rs::schematic::style::UNIT_BASES;
 use moleucle_3dview_rs::schematic::{
-    RingMode, SchematicRenderer, SchematicStyle, Theme, UnitColoring,
+    PalettePreset, RingMode, SchematicRenderer, SchematicStyle, Theme, UnitColoring,
 };
 use moleucle_3dview_rs::{
     default_color_fn, Atom, Bond, Camera, Element, Molecule, MoleculeRenderer, OffscreenRenderer,
@@ -33,6 +33,9 @@ const RING_MODES: [(RingMode, &str); 3] = [
     (RingMode::Loop, "loop"),
     (RingMode::Plate, "plate"),
 ];
+
+/// Molecules exported in every named palette.
+const PALETTE_SHOWCASE: [&str; 3] = ["rosette", "tpp", "caffeine"];
 
 /// The palettes, with the file-name suffix of their exports.
 const THEMES: [(Theme, &str); 2] = [(Theme::Light, ""), (Theme::Dark, "_dark")];
@@ -362,6 +365,18 @@ fn headless_render_state() -> Result<egui_wgpu::RenderState, String> {
 /// the comparison column is the `OffscreenRenderer` cleared to alpha 0.
 fn export(dir: &Path, size: u32, ss: u32, only: Option<&str>) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // Which background each palette was designed for, so a checker can
+    // composite the (transparent) exports over it.
+    let mut table = String::from("# slug\tbackground\tname\n");
+    for preset in PalettePreset::ALL {
+        let bg = preset.palette().contrast_background();
+        let hex: String = bg
+            .iter()
+            .map(|c| format!("{:02X}", (c * 255.0).round() as u8))
+            .collect();
+        table.push_str(&format!("{}\t{hex}\t{}\n", preset.slug(), preset.name()));
+    }
+    std::fs::write(dir.join("palettes.tsv"), table).map_err(|e| e.to_string())?;
     let rs = headless_render_state()?;
     let mut schematic = SchematicRenderer::new();
     schematic.set_supersample(ss);
@@ -476,6 +491,37 @@ fn export(dir: &Path, size: u32, ss: u32, only: Option<&str>) -> Result<(), Stri
                 )?;
             }
         }
+        // Every named palette, for the showcase molecules: Pairs rings,
+        // face-on and tilted (TPP coloured by its units).
+        if PALETTE_SHOWCASE.contains(&entry.name.as_str()) {
+            for preset in PalettePreset::ALL {
+                let colors = entry.unit_colors.as_deref();
+                schematic.set_style(SchematicStyle {
+                    unit_coloring: if colors.is_some() {
+                        UnitColoring::AtomColors
+                    } else {
+                        UnitColoring::Off
+                    },
+                    ..SchematicStyle::with_preset(preset)
+                });
+                let rev = revision + 700 + u64::from(colors.is_some());
+                let slug = preset.slug();
+                shoot(
+                    &mut schematic,
+                    format!("palette_{slug}"),
+                    &face,
+                    colors,
+                    rev,
+                )?;
+                shoot(
+                    &mut schematic,
+                    format!("palette_{slug}_3d"),
+                    &tilted,
+                    colors,
+                    rev,
+                )?;
+            }
+        }
         schematic.set_style(SchematicStyle::default());
 
         let frame = frame_state(mol, &face, TRANSPARENT, None, revision);
@@ -506,6 +552,7 @@ struct GalleryApp {
     schematic: SchematicRenderer,
     offscreen: OffscreenRenderer,
     style: SchematicStyle,
+    preset: PalettePreset,
     outline: bool,
     use_units: bool,
     revision: u64,
@@ -530,6 +577,7 @@ impl GalleryApp {
             schematic: SchematicRenderer::new(),
             offscreen,
             style: SchematicStyle::default(),
+            preset: PalettePreset::Light,
             outline: false,
             use_units: false,
             revision: 1,
@@ -561,15 +609,18 @@ impl GalleryApp {
         ui.separator();
         ui.heading("Schematic style");
         let s = &mut self.style;
-        ui.horizontal(|ui| {
-            ui.label("Palette:");
-            let mut theme = s.palette.theme;
-            ui.selectable_value(&mut theme, Theme::Light, "light");
-            ui.selectable_value(&mut theme, Theme::Dark, "dark");
-            if theme != s.palette.theme {
-                s.palette = moleucle_3dview_rs::schematic::SchematicPalette::for_theme(theme);
-            }
-        });
+        let mut preset = self.preset;
+        egui::ComboBox::from_label("Palette")
+            .selected_text(preset.name())
+            .show_ui(ui, |ui| {
+                for p in PalettePreset::ALL {
+                    ui.selectable_value(&mut preset, p, p.name());
+                }
+            });
+        if preset != self.preset {
+            self.preset = preset;
+            s.palette = preset.palette();
+        }
         ui.add(egui::Slider::new(&mut s.halo_px, 0.0..=6.0).text("gap halo px"));
         ui.add(egui::Slider::new(&mut s.shading, 0.0..=1.0).text("shading"));
         ui.add(egui::Slider::new(&mut s.skeleton.gap, 0.0..=0.06).text("gap (nm)"));
@@ -598,7 +649,7 @@ impl GalleryApp {
         ui.checkbox(&mut self.use_units, "feed .units as atom colours");
         ui.checkbox(&mut self.outline, "outline (editorial)");
         if ui.button("Default style").clicked() {
-            *s = SchematicStyle::for_theme(s.palette.theme);
+            *s = SchematicStyle::with_preset(self.preset);
         }
         ui.separator();
         ui.heading("Export (always transparent)");

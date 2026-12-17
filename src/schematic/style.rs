@@ -141,6 +141,55 @@ impl SchematicPalette {
         }
     }
 
+    /// A dark palette from four colours: on-screen `background`, aromatic
+    /// rings / backbone, side chains (the chain base; the tip is derived
+    /// lighter, as in [`Self::dark`]) and functional groups (also the ring
+    /// heteroatom markers). The ink is derived from the background. The
+    /// given colours are used exactly as they are.
+    pub fn dark_from(
+        background: [f32; 3],
+        backbone: [f32; 3],
+        chain: [f32; 3],
+        polar: [f32; 3],
+    ) -> Self {
+        Self {
+            theme: Theme::Dark,
+            background: Some(background),
+            family: HueFamily {
+                backbone,
+                aliphatic: chain,
+                aliphatic_tip: mix(chain, [1.0; 3], DARK_TIP_LIFT),
+            },
+            polar,
+            ink: ensure_contrast(mix(background, [1.0; 3], 0.88), background, 7.0),
+        }
+    }
+
+    /// One of the named presets.
+    pub fn preset(preset: PalettePreset) -> Self {
+        use PalettePreset::*;
+        match preset {
+            Light => Self::light(),
+            Dark => Self::dark(),
+            MutedBotanical => {
+                Self::dark_from(hex(0x171D1B), hex(0x75B8BE), hex(0x91B986), hex(0xF0997B))
+            }
+            DeepOcean => {
+                Self::dark_from(hex(0x101C2D), hex(0x7BBCE1), hex(0x4AC9BA), hex(0xF4B282))
+            }
+            Nordic => Self::dark_from(hex(0x242831), hex(0xA2B5E8), hex(0x9BCBB6), hex(0xEC969E)),
+            HighContrast => {
+                Self::dark_from(hex(0x111315), hex(0x54D7E6), hex(0xB6D768), hex(0xFA9670))
+            }
+            WarmGraphite => {
+                Self::dark_from(hex(0x262324), hex(0xB8A0D2), hex(0x87BEA3), hex(0xF0BB78))
+            }
+            EditorialTeal => {
+                Self::dark_from(hex(0x14292D), hex(0xE7E7CF), hex(0x78B8B7), hex(0xEA8B79))
+            }
+        }
+    }
+
     /// The background colours are judged against: the palette's own, or the
     /// theme's default when it defers to the frame.
     pub fn contrast_background(&self) -> [f32; 3] {
@@ -153,6 +202,77 @@ impl SchematicPalette {
     /// The hue family for a unit of base colour `base` on this palette.
     pub fn unit_family(&self, base: [f32; 3]) -> HueFamily {
         HueFamily::from_base_for(base, self.theme, self.contrast_background())
+    }
+}
+
+/// How much lighter (mixed towards white) a dark palette's chain tips are
+/// than the chain base.
+pub const DARK_TIP_LIFT: f32 = 0.45;
+
+/// The named palettes: the two built-in themes and six dark designs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum PalettePreset {
+    /// Off-white paper, the reference look ([`SchematicPalette::light`]).
+    #[default]
+    Light,
+    /// Near-black ([`SchematicPalette::dark`]).
+    Dark,
+    /// 01: #171D1B, teal rings, sage chains, coral groups.
+    MutedBotanical,
+    /// 02: #101C2D navy, sky-blue rings, aqua chains, apricot groups.
+    DeepOcean,
+    /// 03: #242831 slate, periwinkle rings, mint chains, rose groups.
+    Nordic,
+    /// 04: #111315, cyan rings, lime chains, orange groups.
+    HighContrast,
+    /// 05: #262324, lavender rings, jade chains, amber groups.
+    WarmGraphite,
+    /// 06: #14292D deep teal, cream rings, teal chains, salmon groups.
+    EditorialTeal,
+}
+
+impl PalettePreset {
+    pub const ALL: [PalettePreset; 8] = [
+        PalettePreset::Light,
+        PalettePreset::Dark,
+        PalettePreset::MutedBotanical,
+        PalettePreset::DeepOcean,
+        PalettePreset::Nordic,
+        PalettePreset::HighContrast,
+        PalettePreset::WarmGraphite,
+        PalettePreset::EditorialTeal,
+    ];
+
+    /// Display name.
+    pub fn name(self) -> &'static str {
+        match self {
+            PalettePreset::Light => "Light",
+            PalettePreset::Dark => "Dark",
+            PalettePreset::MutedBotanical => "01 Muted Botanical",
+            PalettePreset::DeepOcean => "02 Deep Ocean",
+            PalettePreset::Nordic => "03 Nordic",
+            PalettePreset::HighContrast => "04 High Contrast",
+            PalettePreset::WarmGraphite => "05 Warm Graphite",
+            PalettePreset::EditorialTeal => "06 Editorial Teal",
+        }
+    }
+
+    /// File-name friendly name.
+    pub fn slug(self) -> &'static str {
+        match self {
+            PalettePreset::Light => "light",
+            PalettePreset::Dark => "dark",
+            PalettePreset::MutedBotanical => "01_muted_botanical",
+            PalettePreset::DeepOcean => "02_deep_ocean",
+            PalettePreset::Nordic => "03_nordic",
+            PalettePreset::HighContrast => "04_high_contrast",
+            PalettePreset::WarmGraphite => "05_warm_graphite",
+            PalettePreset::EditorialTeal => "06_editorial_teal",
+        }
+    }
+
+    pub fn palette(self) -> SchematicPalette {
+        SchematicPalette::preset(self)
     }
 }
 
@@ -218,6 +338,14 @@ impl SchematicStyle {
     pub fn dark() -> Self {
         Self {
             palette: SchematicPalette::dark(),
+            ..Self::default()
+        }
+    }
+
+    /// The default style on a named palette.
+    pub fn with_preset(preset: PalettePreset) -> Self {
+        Self {
+            palette: SchematicPalette::preset(preset),
             ..Self::default()
         }
     }
@@ -325,6 +453,20 @@ mod tests {
         }
     }
 
+    /// The user's six dark designs keep their colours exactly.
+    #[test]
+    fn named_presets_use_the_given_colours() {
+        let p = SchematicPalette::preset(PalettePreset::EditorialTeal);
+        assert_eq!(p.background, Some(hex(0x14292D)));
+        assert_eq!(p.family.backbone, hex(0xE7E7CF));
+        assert_eq!(p.family.aliphatic, hex(0x78B8B7));
+        assert_eq!(p.polar, hex(0xEA8B79));
+        assert_eq!(p.theme, Theme::Dark);
+        let names: std::collections::HashSet<_> =
+            PalettePreset::ALL.iter().map(|p| p.slug()).collect();
+        assert_eq!(names.len(), PalettePreset::ALL.len());
+    }
+
     #[test]
     fn contrast_ratio_matches_wcag() {
         assert!((contrast_ratio([0.0; 3], [1.0; 3]) - 21.0).abs() < 1e-3);
@@ -336,8 +478,9 @@ mod tests {
     /// them, keeps 3:1 against the preset's background.
     #[test]
     fn every_class_and_unit_colour_keeps_3_to_1_on_its_background() {
-        for theme in [Theme::Light, Theme::Dark] {
-            let style = SchematicStyle::for_theme(theme);
+        for preset in PalettePreset::ALL {
+            let theme = preset;
+            let style = SchematicStyle::with_preset(preset);
             let bg = style.palette.background.expect("presets have a background");
             let mut families = vec![style.palette.family];
             families.extend(UNIT_BASES.iter().map(|b| style.palette.unit_family(*b)));
