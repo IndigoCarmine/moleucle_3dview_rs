@@ -6,7 +6,9 @@
 struct Composite {
     // Background, linear and premultiplied.
     background: vec4<f32>,
-    // x: supersample factor, y: molecule opacity.
+    // x: supersample factor, y: molecule opacity, z: 1 to write straight
+    // (non-premultiplied) alpha for an image export instead of the
+    // premultiplied texture egui expects.
     params: vec4<f32>,
 };
 
@@ -48,5 +50,8 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let straight = clamp(out.rgb / out.a, vec3<f32>(0.0), vec3<f32>(1.0));
     let encoded = vec3<f32>(encode(straight.r), encode(straight.g), encode(straight.b));
+    if (comp.params.z > 0.5) {
+        return vec4<f32>(encoded, out.a);
+    }
     return vec4<f32>(encoded * out.a, out.a);
 }

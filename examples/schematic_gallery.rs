@@ -283,7 +283,10 @@ fn frame_state<'a>(
     .with_clear_color(clear)
 }
 
-/// Render through any `MoleculeRenderer` and return straight-alpha RGBA.
+/// Export through any `MoleculeRenderer` (used for the `OffscreenRenderer`
+/// column): always on a transparent background, rendered at 3× and
+/// box-filtered while still premultiplied, then converted once to the
+/// straight alpha PNG wants, so edges are antialiased without fringes.
 fn render_to_rgba<R: MoleculeRenderer>(
     renderer: &mut R,
     rs: &egui_wgpu::RenderState,
@@ -291,15 +294,38 @@ fn render_to_rgba<R: MoleculeRenderer>(
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, String> {
-    renderer.ensure_resources(rs, width, height)?;
-    renderer.render_frame_with_state(rs, frame)?;
-    let mut rgba = renderer.read_rgba(rs)?;
-    for px in rgba.chunks_exact_mut(4) {
-        let a = px[3];
-        if a != 0 && a != 255 {
-            for c in px.iter_mut().take(3) {
-                *c = ((*c as f32) * 255.0 / a as f32).round().min(255.0) as u8;
+    let max_dim = rs.device.limits().max_texture_dimension_2d;
+    let mut factor = 3u32;
+    while factor > 1 && (width * factor > max_dim || height * factor > max_dim) {
+        factor -= 1;
+    }
+    let transparent = RenderFrameState {
+        clear_color: TRANSPARENT,
+        ..*frame
+    };
+    let (rw, rh) = (width * factor, height * factor);
+    renderer.ensure_resources(rs, rw, rh)?;
+    renderer.render_frame_with_state(rs, &transparent)?;
+    let big = renderer.read_rgba(rs)?;
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    let n = (factor * factor) as f32;
+    for y in 0..height {
+        for x in 0..width {
+            let mut acc = [0.0f32; 4];
+            for dy in 0..factor {
+                for dx in 0..factor {
+                    let i = (((y * factor + dy) * rw + x * factor + dx) * 4) as usize;
+                    for c in 0..4 {
+                        acc[c] += big[i + c] as f32;
+                    }
+                }
             }
+            let a = acc[3] / n;
+            for c in 0..3 {
+                let straight = if a > 0.0 { acc[c] / n * 255.0 / a } else { 0.0 };
+                rgba.push(straight.round().clamp(0.0, 255.0) as u8);
+            }
+            rgba.push(a.round().clamp(0.0, 255.0) as u8);
         }
     }
     Ok(rgba)
@@ -326,6 +352,10 @@ fn headless_render_state() -> Result<egui_wgpu::RenderState, String> {
     .map_err(|e| format!("no wgpu adapter: {e}"))
 }
 
+/// Every exported image is transparent: no background is painted, and the
+/// gaps between strokes are see-through. The schematic goes through
+/// `SchematicRenderer::export_image` (straight alpha straight from the GPU);
+/// the comparison column is the `OffscreenRenderer` cleared to alpha 0.
 fn export(dir: &Path, size: u32, ss: u32, only: Option<&str>) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let rs = headless_render_state()?;
@@ -344,14 +374,21 @@ fn export(dir: &Path, size: u32, ss: u32, only: Option<&str>) -> Result<(), Stri
         let tilted = frame_camera(mol, 1.0, 0.7);
         let t0 = std::time::Instant::now();
         let mut shots: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut shoot = |schematic: &mut SchematicRenderer,
+                         name: String,
+                         camera: &OrbitalCamera,
+                         colors: Option<&[[f32; 4]]>,
+                         revision: u64|
+         -> Result<(), String> {
+            let frame = frame_state(mol, camera, TRANSPARENT, colors, revision);
+            let image = schematic.export_image(&rs, &frame, size, size)?;
+            shots.push((name, image.rgba));
+            Ok(())
+        };
 
         schematic.set_style(SchematicStyle::default());
         schematic.set_outline(None);
-        let frame = frame_state(mol, &face, WHITE, None, revision);
-        shots.push((
-            "schematic".into(),
-            render_to_rgba(&mut schematic, &rs, &frame, size, size)?,
-        ));
+        shoot(&mut schematic, "schematic".into(), &face, None, revision)?;
         let stats = format!(
             "{} primitives ({} capsules) from {} atoms",
             schematic.instance_count(),
@@ -363,73 +400,69 @@ fn export(dir: &Path, size: u32, ss: u32, only: Option<&str>) -> Result<(), Stri
                 .count(),
             mol.atoms.len()
         );
-
-        let frame = frame_state(mol, &tilted, WHITE, None, revision);
-        shots.push((
+        shoot(
+            &mut schematic,
             "schematic_3d".into(),
-            render_to_rgba(&mut schematic, &rs, &frame, size, size)?,
-        ));
-
-        let frame = frame_state(mol, &face, TRANSPARENT, None, revision);
-        shots.push((
-            "schematic_transparent".into(),
-            render_to_rgba(&mut schematic, &rs, &frame, size, size)?,
-        ));
+            &tilted,
+            None,
+            revision,
+        )?;
 
         // Units: from a .units file through the per-atom colour overrides,
         // otherwise one hue per connected component.
-        let units_style = SchematicStyle {
+        schematic.set_style(SchematicStyle {
             unit_coloring: if entry.unit_colors.is_some() {
                 UnitColoring::AtomColors
             } else {
                 UnitColoring::Components
             },
             ..SchematicStyle::default()
-        };
-        schematic.set_style(units_style);
-        let frame = frame_state(
-            mol,
+        });
+        shoot(
+            &mut schematic,
+            "schematic_units".into(),
             &face,
-            WHITE,
             entry.unit_colors.as_deref(),
             revision + 500,
-        );
-        shots.push((
-            "schematic_units".into(),
-            render_to_rgba(&mut schematic, &rs, &frame, size, size)?,
-        ));
+        )?;
 
         schematic.set_style(SchematicStyle::default());
         schematic.set_outline(Some(Outline {
             width_px: 1.6 * size as f32 / 1000.0,
             color: [0.12, 0.13, 0.15],
         }));
-        let frame = frame_state(mol, &face, WHITE, None, revision);
-        shots.push((
+        shoot(
+            &mut schematic,
             "schematic_outline".into(),
-            render_to_rgba(&mut schematic, &rs, &frame, size, size)?,
-        ));
+            &face,
+            None,
+            revision,
+        )?;
         schematic.set_outline(None);
 
-        // Every ring mode, face-on.
+        // Every ring mode, face-on and tilted.
         for (mode, label) in RING_MODES {
             let mut style = SchematicStyle::default();
             style.skeleton.ring_mode = mode;
             schematic.set_style(style);
-            let frame = frame_state(mol, &face, WHITE, None, revision);
-            shots.push((
+            shoot(
+                &mut schematic,
                 format!("ring_{label}"),
-                render_to_rgba(&mut schematic, &rs, &frame, size, size)?,
-            ));
-            let frame = frame_state(mol, &tilted, WHITE, None, revision);
-            shots.push((
+                &face,
+                None,
+                revision,
+            )?;
+            shoot(
+                &mut schematic,
                 format!("ring_{label}_3d"),
-                render_to_rgba(&mut schematic, &rs, &frame, size, size)?,
-            ));
+                &tilted,
+                None,
+                revision,
+            )?;
         }
         schematic.set_style(SchematicStyle::default());
 
-        let frame = frame_state(mol, &face, WHITE, None, revision);
+        let frame = frame_state(mol, &face, TRANSPARENT, None, revision);
         shots.push((
             "offscreen".into(),
             render_to_rgba(&mut offscreen, &rs, &frame, size, size)?,
@@ -461,6 +494,10 @@ struct GalleryApp {
     use_units: bool,
     revision: u64,
     error: Option<String>,
+    /// Where "Export PNGs" writes, and its last result.
+    export_dir: String,
+    export_requested: bool,
+    export_status: Option<String>,
 }
 
 impl GalleryApp {
@@ -481,6 +518,9 @@ impl GalleryApp {
             use_units: false,
             revision: 1,
             error: None,
+            export_dir: "schematic_export".to_string(),
+            export_requested: false,
+            export_status: None,
         }
     }
 
@@ -536,6 +576,18 @@ impl GalleryApp {
             *s = SchematicStyle::default();
         }
         ui.separator();
+        ui.heading("Export (always transparent)");
+        ui.horizontal(|ui| {
+            ui.label("Folder:");
+            ui.text_edit_singleline(&mut self.export_dir);
+        });
+        if ui.button("Export PNGs at 2× the view").clicked() {
+            self.export_requested = true;
+        }
+        if let Some(status) = &self.export_status {
+            ui.label(status);
+        }
+        ui.separator();
         let sk = self.schematic.skeleton();
         ui.label(format!(
             "{} primitives, {} units",
@@ -572,6 +624,34 @@ impl GalleryApp {
         };
         let revision = self.revision * 2 + u64::from(colors.is_some());
         let frame = frame_state(&entry.molecule, &self.camera, WHITE, colors, revision);
+
+        // Export first: it resizes the targets, and the on-screen draw below
+        // puts them back.
+        if std::mem::take(&mut self.export_requested) {
+            let (ew, eh) = (w * 2, h * 2);
+            let dir = PathBuf::from(&self.export_dir);
+            let outline = self.schematic.outline();
+            if let Some(o) = outline {
+                self.schematic.set_outline(Some(Outline {
+                    width_px: o.width_px * 2.0,
+                    ..o
+                }));
+            }
+            let result = (|| -> Result<String, String> {
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                let image = self.schematic.export_image(&rs, &frame, ew, eh)?;
+                let a = dir.join(format!("{}_schematic.png", entry.name));
+                write_png(&a, ew, eh, &image.rgba)?;
+                let transparent =
+                    frame_state(&entry.molecule, &self.camera, TRANSPARENT, colors, revision);
+                let rgba = render_to_rgba(&mut self.offscreen, &rs, &transparent, ew, eh)?;
+                let b = dir.join(format!("{}_offscreen.png", entry.name));
+                write_png(&b, ew, eh, &rgba)?;
+                Ok(format!("wrote {} and {}", a.display(), b.display()))
+            })();
+            self.schematic.set_outline(outline);
+            self.export_status = Some(result.unwrap_or_else(|e| format!("export failed: {e}")));
+        }
 
         let mut result = Ok(());
         let mut ids = [None, None];

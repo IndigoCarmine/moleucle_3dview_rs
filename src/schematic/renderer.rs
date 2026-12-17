@@ -16,6 +16,7 @@ use crate::frame_state::RenderFrameState;
 use crate::offscreen_renderer::{Outline, RenderStyle};
 use crate::renderer::MoleculeRenderer;
 use crate::scene_types::Scene;
+use crate::viewport::ExportedImage;
 
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -176,6 +177,9 @@ struct CacheKey {
 ///   drawn as translucent spheres / capsules on top; arbitrary meshes are
 ///   approximated by their bounding sphere.
 pub struct SchematicRenderer {
+    /// Set only inside [`Self::export_image`]: the composite then writes
+    /// straight alpha, read back without an 8-bit un-premultiply.
+    straight_output: bool,
     style: SchematicStyle,
     style_seq: u64,
     render_style: RenderStyle,
@@ -218,6 +222,7 @@ impl SchematicRenderer {
             render_style: RenderStyle::default(),
             outline: None,
             supersample: DEFAULT_SUPERSAMPLE,
+            straight_output: false,
             overlays: Vec::new(),
             overlay_scene: Scene::default(),
             overlay_instances: Vec::new(),
@@ -603,7 +608,12 @@ impl SchematicRenderer {
         let background = self.background(frame.clear_color);
         let composite = CompositeUniforms {
             background,
-            params: [ss as f32, frame.molecule_opacity.clamp(0.0, 1.0), 0.0, 0.0],
+            params: [
+                ss as f32,
+                frame.molecule_opacity.clamp(0.0, 1.0),
+                if self.straight_output { 1.0 } else { 0.0 },
+                0.0,
+            ],
         };
         queue.write_buffer(&gpu.composite_buffer, 0, bytemuck::bytes_of(&composite));
 
@@ -688,6 +698,47 @@ impl SchematicRenderer {
         }
         queue.submit(std::iter::once(encoder.finish()));
         Ok(())
+    }
+
+    /// Render `frame` to a `width`×`height` image for export.
+    ///
+    /// Exports are always transparent: whatever `frame.clear_color` says,
+    /// nothing is painted behind the molecule, and the gaps the halo pass
+    /// cuts between strokes are real alpha-0 holes, not background-coloured
+    /// paint. Edges are box-filtered from the supersampled target in
+    /// premultiplied linear light and come back as **straight** alpha (no
+    /// 8-bit un-premultiply, so no fringes), top-down RGBA8, ready for a PNG
+    /// encoder. The on-screen texture keeps the palette background.
+    ///
+    /// The output target is resized for the export and put back to its
+    /// previous size afterwards; the next interactive frame redraws it.
+    pub fn export_image(
+        &mut self,
+        render_state: &egui_wgpu::RenderState,
+        frame: &RenderFrameState<'_>,
+        width: u32,
+        height: u32,
+    ) -> Result<ExportedImage, String> {
+        let previous = self.size();
+        let transparent = RenderFrameState {
+            clear_color: [0.0; 4],
+            ..*frame
+        };
+        self.ensure_resources(render_state, width, height)?;
+        self.straight_output = true;
+        let result = self
+            .render_frame_with_state(render_state, &transparent)
+            .and_then(|()| self.read_rgba(render_state));
+        self.straight_output = false;
+        if previous.0 > 0 && previous.1 > 0 && previous != (width, height) {
+            let _ = self.ensure_resources(render_state, previous.0, previous.1);
+        }
+        let rgba = result?;
+        Ok(ExportedImage {
+            width,
+            height,
+            rgba,
+        })
     }
 
     /// The background as linear premultiplied RGBA.

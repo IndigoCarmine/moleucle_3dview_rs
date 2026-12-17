@@ -263,3 +263,111 @@ fn plate_mode_fills_the_ring_centre() {
         assert_eq!(is_background(&px), !filled, "{mode:?}: centre pixel {px:?}");
     }
 }
+
+/// Exports are always transparent, whatever the frame's clear colour, and
+/// come back with straight alpha.
+#[test]
+fn export_image_is_transparent_whatever_the_clear_colour() {
+    let Some(state) = render_state() else { return };
+    let mol = phenylhexane();
+    let camera = camera_for(&mol);
+    let mut renderer = SchematicRenderer::new();
+    // An on-screen frame first, so the export has to resize and restore.
+    render(&state, &mut renderer, &frame(&mol, &camera, WHITE));
+    let image = renderer
+        .export_image(&state, &frame(&mol, &camera, WHITE), 200, 200)
+        .expect("export");
+    assert_eq!((image.width, image.height), (200, 200));
+    assert_eq!(renderer.size(), (SIZE, SIZE), "target size restored");
+    let px = |x: u32, y: u32| &image.rgba[((y * 200 + x) * 4) as usize..][..4];
+    for (x, y) in [(0, 0), (199, 0), (0, 199), (199, 199)] {
+        assert_eq!(px(x, y)[3], 0, "corner ({x},{y})");
+    }
+    let opaque: Vec<&[u8]> = image.rgba.chunks_exact(4).filter(|p| p[3] == 255).collect();
+    assert!(opaque.len() > 200);
+    assert!(opaque.iter().any(|p| is_teal(p)));
+    // Straight alpha: half-covered edge pixels keep the stroke colour
+    // instead of fading towards black.
+    let edges: Vec<&[u8]> = image
+        .rgba
+        .chunks_exact(4)
+        .filter(|p| p[3] > 40 && p[3] < 215)
+        .collect();
+    assert!(!edges.is_empty());
+    assert!(
+        edges.iter().all(|p| p[0].max(p[1]).max(p[2]) > 40),
+        "an edge pixel went dark: premultiplied colour leaked into the export"
+    );
+    // The next on-screen frame still has the palette background.
+    let screen = render(&state, &mut renderer, &frame(&mol, &camera, WHITE));
+    assert!(is_background(&screen[..4]));
+}
+
+/// Two single capsules crossing at different depths: the halo of the near
+/// one cuts a real alpha-0 gap into the far one in an export.
+#[test]
+fn halo_gaps_are_see_through_in_exports() {
+    let Some(state) = render_state() else { return };
+    let mut atoms = Vec::new();
+    let mut bonds = Vec::new();
+    // Near: three carbons along x at z = 0 (one capsule), centred on x = 0.
+    for (i, x) in [-0.127f32, 0.0, 0.127].into_iter().enumerate() {
+        let y = if i == 1 { 0.085 } else { 0.0 };
+        atoms.push(Atom::new(Vec3::new(x, y, 0.0), Element::new("C")));
+    }
+    bonds.push(Bond::new(0, 1, 1));
+    bonds.push(Bond::new(1, 2, 1));
+    // Far: three carbons along y at z = 0.6, crossing behind it.
+    for (i, y) in [-0.127f32, 0.0, 0.127].into_iter().enumerate() {
+        let x = if i == 1 { 0.085 } else { 0.0 };
+        atoms.push(Atom::new(Vec3::new(x, y + 0.04, 0.6), Element::new("C")));
+    }
+    bonds.push(Bond::new(3, 4, 1));
+    bonds.push(Bond::new(4, 5, 1));
+    let mol = Molecule::from_atoms_bonds(atoms, bonds);
+    let mut camera = camera_for(&mol);
+    camera.center = Vec3::new(0.0, 0.0, 0.3);
+    camera.radius = 1.6;
+
+    const W: u32 = 240;
+    let view_proj = camera.view_projection().data;
+    let to_pixel = |p: Vec3| -> (u32, u32) {
+        let m = &view_proj;
+        let clip = [
+            m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12],
+            m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13],
+            m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15],
+        ];
+        let (nx, ny) = (clip[0] / clip[2], clip[1] / clip[2]);
+        (
+            ((nx + 1.0) * 0.5 * W as f32) as u32,
+            ((1.0 - ny) * 0.5 * W as f32) as u32,
+        )
+    };
+    // The far capsule's axis column, between its ends.
+    let (x, top) = to_pixel(Vec3::new(0.0, 0.04 + 0.12, 0.6));
+    let (_, bottom) = to_pixel(Vec3::new(0.0, 0.04 - 0.12, 0.6));
+
+    let transparent_in_column = |halo_px: f32| -> usize {
+        let mut renderer = SchematicRenderer::new();
+        renderer.set_style(SchematicStyle {
+            halo_px,
+            ..SchematicStyle::default()
+        });
+        let image = renderer
+            .export_image(&state, &frame(&mol, &camera, WHITE), W, W)
+            .expect("export");
+        (top..=bottom)
+            .filter(|&y| image.rgba[((y * W + x) * 4 + 3) as usize] == 0)
+            .count()
+    };
+    assert_eq!(
+        transparent_in_column(0.0),
+        0,
+        "no halo: the far capsule is solid"
+    );
+    assert!(
+        transparent_in_column(3.0) >= 2,
+        "the halo should cut see-through pixels into the far capsule"
+    );
+}
