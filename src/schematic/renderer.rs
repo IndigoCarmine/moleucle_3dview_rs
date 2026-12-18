@@ -12,6 +12,9 @@ use wgpu::util::DeviceExt;
 use super::skeleton::{Primitive, Shape, Skeleton};
 use super::style::{srgb3_to_linear, HueFamily, SchematicStyle, UnitColoring, UNIT_BASES};
 use crate::additional_render::AdditionalRender;
+use crate::atom_style::{
+    atom_style_at, order_back_to_front, AtomMode, AtomStyle, DepthItem, DepthRun,
+};
 use crate::frame_state::RenderFrameState;
 use crate::offscreen_renderer::{Outline, RenderStyle};
 use crate::renderer::MoleculeRenderer;
@@ -76,6 +79,9 @@ struct CompositeUniforms {
 struct Gpu {
     body: wgpu::RenderPipeline,
     slab: wgpu::RenderPipeline,
+    /// `slab` blended and writing no depth: translucent ring plates of a
+    /// frame with per-atom styles. (Translucent capsules use `overlay`.)
+    slab_translucent: wgpu::RenderPipeline,
     halo: wgpu::RenderPipeline,
     overlay: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
@@ -148,6 +154,7 @@ struct CacheKey {
     image_count: usize,
     image_hash: u64,
     has_atom_colors: bool,
+    has_atom_styles: bool,
 }
 
 /// Draws molecules as an abstract, coarse-grained illustration: the
@@ -171,6 +178,13 @@ struct CacheKey {
 ///   background is replaced by [`super::SchematicPalette::background`] unless
 ///   that is `None`.
 /// - `atom_colors`: hue source for [`UnitColoring::AtomColors`].
+/// - `atom_styles`: a part takes the mode most of its atoms have and their
+///   mean opacity (a part whose atoms are all at opacity 0 is not drawn).
+///   [`AtomMode::BallStick`] draws the part as usual, [`AtomMode::Spheres`]
+///   as beads on its atoms (a stroke becomes a row of balls; blobs and ring
+///   plates stay), [`AtomMode::Wireframe`] as a thin stroke (ring plates
+///   become their rim). Translucent parts are drawn after the opaque ones,
+///   back to front, without halos.
 /// - `color_fn`, `atom_radii`, `render_style`, `mesh_resolution`,
 ///   `is_low_mode`: atom-level knobs with no meaning for a skeleton; ignored.
 /// - Overlays ([`AdditionalRender`]): their sphere impostors and entities are
@@ -202,6 +216,14 @@ pub struct SchematicRenderer {
     instance_buffer: InstanceBuffer,
     slab_buffer: InstanceBuffer,
     overlay_buffer: InstanceBuffer,
+    /// Translucent parts of a frame with per-atom styles, in build order,
+    /// then laid out back to front for the current view.
+    translucent: Vec<CapsuleInstance>,
+    translucent_slabs: Vec<SlabInstance>,
+    translucent_order: TranslucentOrder,
+    translucent_order_key: Option<(u64, [u32; 16])>,
+    translucent_buffer: InstanceBuffer,
+    translucent_slab_buffer: InstanceBuffer,
 }
 
 impl Default for SchematicRenderer {
@@ -238,6 +260,12 @@ impl SchematicRenderer {
             instance_buffer: InstanceBuffer::default(),
             slab_buffer: InstanceBuffer::default(),
             overlay_buffer: InstanceBuffer::default(),
+            translucent: Vec::new(),
+            translucent_slabs: Vec::new(),
+            translucent_order: TranslucentOrder::default(),
+            translucent_order_key: None,
+            translucent_buffer: InstanceBuffer::default(),
+            translucent_slab_buffer: InstanceBuffer::default(),
         }
     }
 
@@ -441,6 +469,7 @@ impl SchematicRenderer {
             image_count: images.len(),
             image_hash,
             has_atom_colors: frame.atom_colors.is_some(),
+            has_atom_styles: frame.atom_styles.is_some(),
         };
         if self.cache_key == Some(key) {
             return;
@@ -456,18 +485,26 @@ impl SchematicRenderer {
         };
         self.cache_key = Some(key);
 
+        // The translucent order belongs to the old instances.
+        self.translucent_order_key = None;
         let Some(mol) = frame.molecule else {
             self.skeleton = Skeleton::default();
             self.instances.clear();
             self.slab_instances.clear();
+            self.translucent.clear();
+            self.translucent_slabs.clear();
             return;
         };
         if skeleton_stale {
             self.skeleton = Skeleton::extract(mol, &self.style.skeleton);
         }
         build_instances(
-            &mut self.instances,
-            &mut self.slab_instances,
+            &mut Instances {
+                capsules: &mut self.instances,
+                slabs: &mut self.slab_instances,
+                translucent: &mut self.translucent,
+                translucent_slabs: &mut self.translucent_slabs,
+            },
             &self.skeleton,
             &self.style,
             frame,
@@ -565,6 +602,32 @@ impl SchematicRenderer {
             &self.overlay_instances,
             "schematic-overlay-instances",
         );
+        let has_translucent = !(self.translucent.is_empty() && self.translucent_slabs.is_empty());
+        let order_key = (frame.geometry_revision, frame.view_proj.map(f32::to_bits));
+        if has_translucent && self.translucent_order_key != Some(order_key) {
+            let eye = crate::offscreen_renderer::eye_from_view_proj(&frame.view_proj)
+                .or(frame.camera_position)
+                .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+            self.translucent_order.sort(
+                &self.translucent,
+                &self.translucent_slabs,
+                eye,
+                frame.camera_forward.to_normalized(),
+            );
+            self.translucent_buffer.upload(
+                device,
+                queue,
+                &self.translucent_order.capsules,
+                "schematic-translucent-instances",
+            );
+            self.translucent_slab_buffer.upload(
+                device,
+                queue,
+                &self.translucent_order.slabs,
+                "schematic-translucent-slab-instances",
+            );
+            self.translucent_order_key = Some(order_key);
+        }
 
         let gpu = self.gpu.as_ref().expect("gpu resources");
         let targets = self.targets.as_ref().expect("targets");
@@ -671,6 +734,23 @@ impl SchematicRenderer {
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.set_pipeline(&gpu.slab);
                     pass.draw(0..36, 0..count);
+                }
+            }
+            // Translucent parts (per-atom styles): after everything opaque,
+            // back to front, blended and writing no depth.
+            if has_translucent {
+                for run in &self.translucent_order.runs {
+                    let (pipeline, buffer) = match run.kind {
+                        TranslucentKind::Slab => {
+                            (&gpu.slab_translucent, &self.translucent_slab_buffer.buffer)
+                        }
+                        TranslucentKind::Capsule => (&gpu.overlay, &self.translucent_buffer.buffer),
+                    };
+                    if let Some(buffer) = buffer {
+                        pass.set_pipeline(pipeline);
+                        pass.set_vertex_buffer(0, buffer.slice(..));
+                        pass.draw(0..36, run.start..run.end);
+                    }
                 }
             }
             if let (Some(buffer), count) = (&self.overlay_buffer.buffer, self.overlay_buffer.count)
@@ -825,17 +905,59 @@ impl SchematicRenderer {
     }
 }
 
-/// Fill `out` with one instance per visible primitive per periodic image.
+/// The instance lists [`build_instances`] fills.
+struct Instances<'a> {
+    capsules: &'a mut Vec<CapsuleInstance>,
+    slabs: &'a mut Vec<SlabInstance>,
+    /// Translucent parts (per-atom styles only), in build order.
+    translucent: &'a mut Vec<CapsuleInstance>,
+    translucent_slabs: &'a mut Vec<SlabInstance>,
+}
+
+/// How much thicker than its stroke a [`AtomMode::Spheres`] part's beads are.
+const BEAD_SCALE: f32 = 1.5;
+/// How much thinner than its stroke a [`AtomMode::Wireframe`] part is drawn.
+const WIRE_SCALE: f32 = 0.35;
+
+/// The mode and opacity a part standing for `atoms` is drawn with: the mode
+/// most of its atoms have (ties to the first in [`AtomMode::ALL`]) and their
+/// mean opacity. `None` when every atom is at opacity 0.
+fn part_style(styles: &[AtomStyle], atoms: &[u32], fallback: AtomMode) -> Option<(AtomMode, f32)> {
+    let mut votes = [0usize; 3];
+    let mut opacity = 0.0f32;
+    for &i in atoms {
+        let style = atom_style_at(styles, i as usize, fallback);
+        let slot = AtomMode::ALL
+            .iter()
+            .position(|m| *m == style.mode)
+            .unwrap_or(0);
+        votes[slot] += 1;
+        opacity += style.clamped_opacity();
+    }
+    if atoms.is_empty() {
+        return Some((fallback, 1.0));
+    }
+    if opacity <= 0.0 {
+        return None;
+    }
+    let best = (0..3).fold(0, |best, i| if votes[i] > votes[best] { i } else { best });
+    Some((AtomMode::ALL[best], opacity / atoms.len() as f32))
+}
+
+/// Fill the instance lists with one instance per visible primitive per
+/// periodic image (with per-atom styles: as many as the part's mode draws).
 fn build_instances(
-    out: &mut Vec<CapsuleInstance>,
-    slabs: &mut Vec<SlabInstance>,
+    lists: &mut Instances<'_>,
     skeleton: &Skeleton,
     style: &SchematicStyle,
     frame: &RenderFrameState<'_>,
     images: &[Vec3],
 ) {
-    out.clear();
-    slabs.clear();
+    lists.capsules.clear();
+    lists.slabs.clear();
+    lists.translucent.clear();
+    lists.translucent_slabs.clear();
+    let out = &mut *lists.capsules;
     out.reserve(skeleton.primitives.len() * images.len());
     let atom_colors = match style.unit_coloring {
         UnitColoring::AtomColors => frame.atom_colors,
@@ -907,11 +1029,55 @@ fn build_instances(
         };
         let srgb = style.color_of(prim.class, &family, prim.tip_fraction);
         let lin = srgb3_to_linear(srgb);
-        let color = [lin[0], lin[1], lin[2], 1.0];
+        // Per-atom styles: the part's mode and opacity (the schematic's own
+        // render style has no modes, so atoms past the list are ball & stick).
+        let (mode, opacity) = match frame.atom_styles {
+            Some(styles) => match part_style(styles, atoms, AtomMode::BallStick) {
+                Some(part) => part,
+                None => continue,
+            },
+            None => (AtomMode::BallStick, 1.0),
+        };
+        let translucent = opacity < 1.0;
+        let color = [lin[0], lin[1], lin[2], opacity];
+        let radius = match mode {
+            AtomMode::Wireframe => prim.radius * WIRE_SCALE,
+            _ => prim.radius,
+        };
+        let out: &mut Vec<CapsuleInstance> = if translucent {
+            &mut *lists.translucent
+        } else {
+            &mut *out
+        };
         let (a, b) = match prim.shape {
+            Shape::Capsule { .. } if mode == AtomMode::Spheres => {
+                // Beads on the part's atoms.
+                let Some(mol) = frame.molecule else { continue };
+                for &i in atoms {
+                    let Some(atom) = mol.atoms.get(i as usize) else {
+                        continue;
+                    };
+                    for t in images {
+                        let p = atom.position + *t;
+                        out.push(CapsuleInstance {
+                            a_radius: [p.x, p.y, p.z, prim.radius * BEAD_SCALE],
+                            b_pad: [p.x, p.y, p.z, 0.0],
+                            color,
+                        });
+                    }
+                }
+                continue;
+            }
             Shape::Capsule { a, b } => (a, b),
             Shape::Blob { center } => (center, center),
+            // A wireframe ring is its rim: the edge capsules alone.
+            Shape::Slab { .. } if mode == AtomMode::Wireframe => continue,
             Shape::Slab { a, b, c } => {
+                let slabs: &mut Vec<SlabInstance> = if translucent {
+                    &mut *lists.translucent_slabs
+                } else {
+                    &mut *lists.slabs
+                };
                 for t in images {
                     let (a, b, c) = (a + *t, b + *t, c + *t);
                     slabs.push(SlabInstance {
@@ -928,10 +1094,65 @@ fn build_instances(
         for t in images {
             let (a, b) = (a + *t, b + *t);
             out.push(CapsuleInstance {
-                a_radius: [a.x, a.y, a.z, prim.radius],
+                a_radius: [a.x, a.y, a.z, radius],
                 b_pad: [b.x, b.y, b.z, back],
                 color,
             });
+        }
+    }
+}
+
+/// Which pipeline a translucent part is drawn with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TranslucentKind {
+    Slab,
+    Capsule,
+}
+
+/// Most draw calls the translucent parts may take (see
+/// [`order_back_to_front`]).
+const MAX_TRANSLUCENT_RUNS: usize = 512;
+
+/// The translucent parts laid out back to front for one view.
+#[derive(Default)]
+struct TranslucentOrder {
+    items: Vec<DepthItem<TranslucentKind>>,
+    runs: Vec<DepthRun<TranslucentKind>>,
+    capsules: Vec<CapsuleInstance>,
+    slabs: Vec<SlabInstance>,
+}
+
+impl TranslucentOrder {
+    fn sort(
+        &mut self,
+        capsules: &[CapsuleInstance],
+        slabs: &[SlabInstance],
+        eye: Vec3,
+        forward: Vec3,
+    ) {
+        let depth = |p: Vec3| (p - eye).dot(forward);
+        let v = |p: [f32; 4]| Vec3::new(p[0], p[1], p[2]);
+        self.items.clear();
+        self.items
+            .extend(capsules.iter().enumerate().map(|(i, c)| DepthItem {
+                kind: TranslucentKind::Capsule,
+                index: i as u32,
+                depth: depth((v(c.a_radius) + v(c.b_pad)) * 0.5),
+            }));
+        self.items
+            .extend(slabs.iter().enumerate().map(|(i, s)| DepthItem {
+                kind: TranslucentKind::Slab,
+                index: i as u32,
+                depth: depth((v(s.p0_radius) + v(s.p1) + v(s.p2)) * (1.0 / 3.0)),
+            }));
+        self.runs = order_back_to_front(&mut self.items, MAX_TRANSLUCENT_RUNS, |k| k as usize);
+        self.capsules.clear();
+        self.slabs.clear();
+        for item in &self.items {
+            match item.kind {
+                TranslucentKind::Capsule => self.capsules.push(capsules[item.index as usize]),
+                TranslucentKind::Slab => self.slabs.push(slabs[item.index as usize]),
+            }
         }
     }
 }
@@ -1086,46 +1307,54 @@ fn create_gpu(device: &wgpu::Device) -> Gpu {
     let body = capsule_pipeline("schematic-body", "vs_body", "fs_body", None, true);
     let slab_attributes =
         wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
-    let slab = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("schematic-slab"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_slab"),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<SlabInstance>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &slab_attributes,
-            })],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_slab"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: SCENE_FORMAT,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            front_face: wgpu::FrontFace::Ccw,
-            cull_mode: Some(CULL),
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    });
+    let slab_pipeline = |label: &str, blend: Option<wgpu::BlendState>, depth_write: bool| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_slab"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<SlabInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &slab_attributes,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_slab"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: SCENE_FORMAT,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: Some(CULL),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(depth_write),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let slab = slab_pipeline("schematic-slab", None, true);
+    let slab_translucent = slab_pipeline(
+        "schematic-slab-translucent",
+        Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        false,
+    );
     let halo = capsule_pipeline("schematic-halo", "vs_halo", "fs_halo", None, true);
     let overlay = capsule_pipeline(
         "schematic-overlay",
@@ -1207,6 +1436,7 @@ fn create_gpu(device: &wgpu::Device) -> Gpu {
     Gpu {
         body,
         slab,
+        slab_translucent,
         halo,
         overlay,
         composite,
