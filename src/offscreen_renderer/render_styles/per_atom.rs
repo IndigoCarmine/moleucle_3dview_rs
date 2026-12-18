@@ -1,11 +1,6 @@
-//! The molecule's geometry when every atom has its own [`AtomStyle`]: each
-//! atom in its own mode, each bond half in its atom's mode, opaque and
-//! translucent geometry kept apart so the translucent part can be drawn
-//! afterwards, back to front.
-//!
-//! Only built when [`RenderFrameState::atom_styles`] is set; without it the
-//! style builders in [`super::circles`] and [`super::sticks`] and the
-//! renderer's line builder run exactly as before.
+//! The molecule's geometry when every atom has its own [`AtomStyle`]
+//! ([`RenderFrameState::atom_styles`]): each atom and bond half in its atom's
+//! mode, with the translucent part kept apart to be drawn back to front.
 
 use lin_alg::f32::Vec3;
 
@@ -225,9 +220,7 @@ impl PerAtomGeometry {
                 lateral = Vec3::new(0.0, 0.0, 1.0);
             }
             lateral = (lateral - dir * lateral.dot(dir)).to_normalized();
-            // An opaque stick end is trimmed to just inside its opaque ball,
-            // as the global ball-and-stick style does; through a translucent
-            // ball the stick inside shows, so it is left whole.
+            // Trimmed only inside an opaque ball.
             let ball = |index: usize, color: [f32; 4]| {
                 if color[3] < 1.0 {
                     0.0

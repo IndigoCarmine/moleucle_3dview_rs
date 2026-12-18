@@ -12,24 +12,15 @@ use super::super::{bond_line_offsets, pack_rgba, CylinderInstance, SAFE_MAX_VERT
 pub(crate) const MAX_CYLINDER_INSTANCES: usize =
     SAFE_MAX_VERTEX_BUFFER_BYTES / std::mem::size_of::<CylinderInstance>();
 
-/// Fill `out` with one cylinder impostor per drawn bond line: a single bond is
-/// one stick of the default bond radius, a bond of order `n > 1` is `n`
-/// parallel sticks of half that radius, offset sideways exactly as the old
-/// mesh path laid them out. Each stick is coloured like the atoms it joins,
-/// split at the bond's midpoint.
+/// Fill `out` with one cylinder impostor per drawn bond line: a bond of order
+/// `n > 1` is `n` parallel sticks of half the default radius. Each stick is
+/// coloured like its atoms, split at the bond's midpoint. A bond is drawn only
+/// when both atoms are visible.
 ///
-/// With `trim`, each stick is shortened at both ends to just inside the ball
-/// it runs into (the ball the style draws: the per-atom radius when one is
-/// set, else the element's ball-and-stick radius). Inside an opaque ball a
-/// stick can never be seen, and the trimmed quad shades a fraction of the
-/// pixels; a stick swallowed whole by its two balls is not drawn at all.
-/// Through a translucent ball the inside shows, so the caller passes `false`
-/// then.
+/// With `trim` (opaque balls) each stick is shortened to just inside the balls
+/// it runs into, and a stick hidden entirely inside them is dropped.
 ///
-/// `colors` is per-atom scratch (packed straight RGBA, molecule opacity
-/// folded in), refilled here and kept by the caller so trajectory playback
-/// does not reallocate it. A bond is drawn only when both of its atoms are
-/// visible, or it would end in mid-air.
+/// `colors` is per-atom scratch, refilled here.
 pub(crate) fn fill_stick_instances(
     out: &mut Vec<CylinderInstance>,
     colors: &mut Vec<u32>,
