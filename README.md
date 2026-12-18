@@ -34,6 +34,10 @@ is just another widget inside an ordinary egui layout, not a separate window.
   without the view jumping. Tune or disable it with `FlySettings`.
 - **Transparency**: per-molecule opacity and per-atom RGBA, drawn in a two-phase
   opaque-then-translucent pass.
+- **Per-atom styles**: `set_atom_styles` draws each atom (and its half of every
+  bond) in its own mode — ball-and-stick, spheres or wireframe — with its own
+  opacity, in every renderer; translucent atoms are drawn after the opaque
+  ones, back to front. Off (`None`) by default, at no cost.
 - **Picking**: CPU ray picking for atoms and bonds, surfaced as viewport events.
 - **Overlays**: implement `AdditionalRender` to draw your own geometry in the same
   pass — ray-traced spheres and cylinders, and raw meshes on the triangle or
@@ -121,6 +125,59 @@ own. A host can override both, independently of the look:
   ignore the on-screen background.
 - With every override left at its default each renderer draws exactly what it did
   before; the interactive `OffscreenRenderer` is untouched.
+
+## Per-atom styles: parts drawn their own way
+
+A host that splits a model into parts (PDB residues, segments, chains) can give
+every atom an `AtomStyle` — an `AtomMode` and an opacity:
+
+```rust,no_run
+use moleucle_3dview_rs::{AtomMode, AtomStyle, InteractiveMoleculeViewport};
+
+fn show_parts(viewport: &mut InteractiveMoleculeViewport, part_of_atom: &[usize]) {
+    let styles = part_of_atom
+        .iter()
+        .map(|&part| match part {
+            0 => AtomStyle::opaque(AtomMode::BallStick),
+            1 => AtomStyle::new(AtomMode::Spheres, 0.4), // translucent spheres
+            _ => AtomStyle::opaque(AtomMode::Wireframe),
+        })
+        .collect();
+    viewport.set_atom_styles(Some(styles));
+}
+```
+
+- The same method is on `MoleculeViewer`; a host driving a renderer itself
+  passes `RenderFrameState::with_atom_styles`. `None` (the default) draws every
+  atom in the global style exactly as before, with no extra pass or allocation.
+  Atoms past the end of the list are drawn in the global style, opaque.
+- Each bond is drawn half and half, each half in its own atom's mode, as its
+  colours already are: a stick for `BallStick`, nothing for `Spheres`, a line for
+  `Wireframe` (a `Wireframe` atom with no drawn bond is a small cross).
+- `Spheres` is the `Circles` sphere (half the van der Waals radius); per-atom radii
+  (`set_atom_radii`) size `BallStick` and `Spheres` atoms on top, so set them to
+  the van der Waals radii for space filling.
+- `opacity` multiplies the colour's alpha and the molecule opacity. Opaque
+  geometry is drawn first; translucent atoms and their bond halves after it,
+  sorted back to front by the view depth of each atom or bond centre, blended,
+  depth-tested but writing no depth, so what is behind shows through. Outline
+  rims fade with their atom. An atom at opacity `0` is neither drawn nor picked;
+  translucent ones stay pickable. Exports on a transparent background keep the
+  partial alpha (premultiplied, as always).
+
+How each renderer reads the modes:
+
+| | `BallStick` | `Spheres` | `Wireframe` | translucency |
+|---|---|---|---|---|
+| `OffscreenRenderer` | ball + stick halves | sphere, no stick | line halves / cross | sorted, blended |
+| `PresentationRenderer` | ball & stick preset | van der Waals sphere | licorice | sorted, blended (glass looks: order-independent) |
+| `SketchRenderer` | its ball-and-stick | its `Circles` sphere | its licorice | the nearest translucent layer, drawn and blended over the opaque drawing |
+| `SchematicRenderer` | the part's stroke as usual | beads on the part's atoms | a thin stroke (ring plates: their rim) | sorted, blended, no halo |
+
+The schematic draws parts, not atoms: a part takes the mode most of its atoms
+have and their mean opacity. In the standard renderer every sphere of a per-atom
+frame is the exact ray-traced impostor (also for `Spheres`), and outlines apply
+to every ball, sphere and stick whatever the global style.
 
 ## Running the example
 

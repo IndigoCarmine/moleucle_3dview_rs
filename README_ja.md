@@ -84,6 +84,42 @@ fn main() {
 - 輪郭線なし: `set_outline(None)`、スケッチは負の幅（ピクセルスケールは保持）。Editorial の原子ごとの線も輪郭線として消える。
 - 書き出しは背景の設定に関わらず常に透明。既定のままなら各レンダラーの描画は従来と完全に同一。
 
+## 原子ごとの描画形式と不透明度
+
+モデルを区間（PDB の残基、セグメント、鎖）に分けて描き分けたいホストは、原子ごとに `AtomStyle`（`AtomMode` と不透明度）を渡せます。
+
+```rust,no_run
+use moleucle_3dview_rs::{AtomMode, AtomStyle, InteractiveMoleculeViewport};
+
+fn show_parts(viewport: &mut InteractiveMoleculeViewport, part_of_atom: &[usize]) {
+    let styles = part_of_atom
+        .iter()
+        .map(|&part| match part {
+            0 => AtomStyle::opaque(AtomMode::BallStick),
+            1 => AtomStyle::new(AtomMode::Spheres, 0.4), // 半透明の球
+            _ => AtomStyle::opaque(AtomMode::Wireframe),
+        })
+        .collect();
+    viewport.set_atom_styles(Some(styles));
+}
+```
+
+- `MoleculeViewer` にも同じメソッドがあり、レンダラーを直接使う場合は `RenderFrameState::with_atom_styles` で渡す。`None`（既定）なら全原子が従来どおり全体のスタイルで描かれ、追加のパスも確保も発生しない。リストより後ろの原子は全体のスタイル・不透明で描かれる。
+- 結合は色と同じく半分ずつ、それぞれ端の原子の形式で描かれる: `BallStick` はスティック、`Spheres` は何も描かず、`Wireframe` は線（結合の描かれない `Wireframe` 原子は小さな十字）。
+- `Spheres` は `Circles` の球（ファンデルワールス半径の半分）。原子ごとの半径（`set_atom_radii`）は `BallStick` と `Spheres` の原子に重ねて効くので、空間充填にはファンデルワールス半径を渡す。
+- `opacity` は色のアルファと分子全体の不透明度に掛かる。不透明な形状を先に描き、半透明の原子とその結合の半分を後から、原子・結合中心の視線方向の深度で奥から手前へ並べ、深度テストあり・深度書き込みなしでブレンドするので、奥のものが透けて見える。輪郭線のリムも原子と一緒に薄くなる。不透明度 `0` の原子は描かれずピックもされない（半透明の原子はピックできる）。透明背景の書き出しでも部分的なアルファが保たれる。
+
+レンダラーごとの解釈:
+
+| | `BallStick` | `Spheres` | `Wireframe` | 半透明 |
+|---|---|---|---|---|
+| `OffscreenRenderer` | 球 + スティック半分 | 球（スティックなし） | 線の半分 / 十字 | 整列してブレンド |
+| `PresentationRenderer` | ボール＆スティック | ファンデルワールス球 | リコリス | 整列してブレンド（ガラスは順序非依存） |
+| `SketchRenderer` | 自身のボール＆スティック | 自身の `Circles` の球 | 自身のリコリス | 最も手前の半透明層を描いて不透明な絵に重ねる |
+| `SchematicRenderer` | 通常の線 | 区間の原子上のビーズ | 細い線（環の板は縁のみ） | 整列してブレンド、ハローなし |
+
+スケマティックは原子ではなく部品を描くので、部品はその原子の多数派の形式と平均の不透明度で描かれる。標準レンダラーでは原子ごとの形式を使うフレームの球はすべて厳密なレイトレース球（`Spheres` も）で、輪郭線は全体のスタイルに関わらずすべての球とスティックに付く。
+
 ## サンプルの実行
 
 提供されているサンプルを使用してビューアを動作させるには：
