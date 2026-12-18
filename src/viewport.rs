@@ -191,7 +191,7 @@ fn box_filter_premultiplied(
 /// With an opaque background every pixel ends up at `alpha = 1` and this is a
 /// no-op, so it is always safe to apply.
 fn unpremultiply(rgba: &mut [u8]) {
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a == 0 || a == 255 {
             continue;
@@ -563,7 +563,8 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
         let molecule = match self.molecule_bounds {
             Some((cached, sphere)) if cached == revision => sphere,
             _ => {
-                let sphere = crate::renderer::molecule_bounding_sphere(self.viewer.molecule.as_ref());
+                let sphere =
+                    crate::renderer::molecule_bounding_sphere(self.viewer.molecule.as_ref());
                 self.molecule_bounds = Some((revision, sphere));
                 sphere
             }
@@ -700,8 +701,7 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
 
         // Trim the supersample factor to whatever still fits in a texture.
         let mut factor = request.supersample.max(1);
-        while factor > 1
-            && (request.width * factor > max_dim || request.height * factor > max_dim)
+        while factor > 1 && (request.width * factor > max_dim || request.height * factor > max_dim)
         {
             factor -= 1;
         }
@@ -790,8 +790,7 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
 
         let rgba = render_result?;
         // Filter while still premultiplied, then convert once at the end.
-        let (width, height, mut rgba) =
-            box_filter_premultiplied(&rgba, render_w, render_h, factor);
+        let (width, height, mut rgba) = box_filter_premultiplied(&rgba, render_w, render_h, factor);
         unpremultiply(&mut rgba);
         Ok(ExportedImage {
             width,
@@ -958,7 +957,10 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
         });
 
         if let Some(m) = motion {
-            cam.look(m.x * settings.look_sensitivity, m.y * settings.look_sensitivity);
+            cam.look(
+                m.x * settings.look_sensitivity,
+                m.y * settings.look_sensitivity,
+            );
         }
         if step.magnitude() > 0.0 {
             cam.translate_local(step.to_normalized() * (speed * dt));
@@ -1156,7 +1158,12 @@ mod tests {
 
     /// A clip point whose NDC is `(x, y)` at `w = 1`.
     fn clip_at(x: f32, y: f32) -> Vec4 {
-        Vec4 { x, y, z: 0.5, w: 1.0 }
+        Vec4 {
+            x,
+            y,
+            z: 0.5,
+            w: 1.0,
+        }
     }
 
     #[test]
@@ -1174,9 +1181,15 @@ mod tests {
         let region = [0.0, 0.0, 0.5, 0.5];
         // Screen (0,0) is NDC (-1, 1); screen (0.5, 0.5) is NDC (0, 0).
         let (nx, ny) = ndc_after(region, clip_at(-1.0, 1.0));
-        assert!((nx + 1.0).abs() < 1e-5 && (ny - 1.0).abs() < 1e-5, "{nx},{ny}");
+        assert!(
+            (nx + 1.0).abs() < 1e-5 && (ny - 1.0).abs() < 1e-5,
+            "{nx},{ny}"
+        );
         let (nx, ny) = ndc_after(region, clip_at(0.0, 0.0));
-        assert!((nx - 1.0).abs() < 1e-5 && (ny + 1.0).abs() < 1e-5, "{nx},{ny}");
+        assert!(
+            (nx - 1.0).abs() < 1e-5 && (ny + 1.0).abs() < 1e-5,
+            "{nx},{ny}"
+        );
     }
 
     #[test]
@@ -1193,9 +1206,15 @@ mod tests {
     fn region_y_is_screen_down_not_ndc_up() {
         // The upper half of the screen must keep the upper half of the scene.
         let (_, ny) = ndc_after([0.0, 0.0, 1.0, 0.5], clip_at(0.0, 1.0));
-        assert!((ny - 1.0).abs() < 1e-5, "top of screen stays at the top: {ny}");
+        assert!(
+            (ny - 1.0).abs() < 1e-5,
+            "top of screen stays at the top: {ny}"
+        );
         let (_, ny) = ndc_after([0.0, 0.0, 1.0, 0.5], clip_at(0.0, 0.0));
-        assert!((ny + 1.0).abs() < 1e-5, "screen middle becomes the bottom: {ny}");
+        assert!(
+            (ny + 1.0).abs() < 1e-5,
+            "screen middle becomes the bottom: {ny}"
+        );
     }
 
     /// The full export tail: filter, then convert to straight alpha.

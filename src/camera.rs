@@ -76,12 +76,14 @@ pub trait Camera {
 
         // Camera-space forward is +Z in this viewer convention.
         let dir_camera = Vec3::new(x, y, 1.0).to_normalized();
-        let dir_world = self.camera_rotation().rotate_vec(dir_camera).to_normalized();
+        let dir_world = self
+            .camera_rotation()
+            .rotate_vec(dir_camera)
+            .to_normalized();
 
         (self.position(), dir_world)
     }
 }
-
 
 // =========================================================================
 // Orbital Camera
@@ -96,7 +98,7 @@ pub struct OrbitalCamera {
     pub aspect: f32,
     pub near: f32,
     pub far: f32,
-    
+
     // For debug visualization: last orbit rotation axis
     pub last_orbit_axis: Vec3,
 }
@@ -131,7 +133,11 @@ impl OrbitalCamera {
     /// An orbital camera that shows exactly what `fly` shows, orbiting a
     /// point `radius` in front of it.
     pub fn from_fly(fly: &FlyCamera, radius: f32) -> Self {
-        let radius = if radius.is_finite() { radius.max(0.1) } else { 10.0 };
+        let radius = if radius.is_finite() {
+            radius.max(0.1)
+        } else {
+            10.0
+        };
         Self {
             center: fly.position + fly.forward() * radius,
             rotation: fly.rotation,
@@ -183,10 +189,10 @@ impl Camera for OrbitalCamera {
         }
         let rot_axis = self.rotation.rotate_vec(local_axis.to_normalized());
         let len = (delta_x * delta_x + delta_y * delta_y).sqrt();
-        
+
         // Store the axis for debug visualization
         self.last_orbit_axis = rot_axis;
-        
+
         self.rotation = Quaternion::from_axis_angle(rot_axis.to_normalized(), len) * self.rotation;
         self.rotation = self.rotation.to_normalized();
     }
@@ -227,9 +233,9 @@ impl Camera for OrbitalCamera {
 
         // Rotation maps +Z to forward(target-eye).
         let forward = (target - eye).to_normalized();
-        self.rotation = Quaternion::from_unit_vecs(Vec3::new(0.0, 0.0, 1.0), forward).to_normalized();
+        self.rotation =
+            Quaternion::from_unit_vecs(Vec3::new(0.0, 0.0, 1.0), forward).to_normalized();
     }
-
 }
 
 // =========================================================================

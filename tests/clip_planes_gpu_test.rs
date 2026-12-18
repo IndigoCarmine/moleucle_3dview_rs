@@ -9,8 +9,8 @@
 use egui_wgpu::wgpu;
 use lin_alg::f32::Vec3;
 use moleucle_3dview_rs::{
-    AdditionalRender, Atom, Element, ImageExportRequest, InteractiveMoleculeViewport,
-    Molecule, MoleculeRenderer, OffscreenRenderer, PresentationRenderer, RenderFrameState, Scene,
+    AdditionalRender, Atom, Element, ImageExportRequest, InteractiveMoleculeViewport, Molecule,
+    MoleculeRenderer, OffscreenRenderer, PresentationRenderer, RenderFrameState, Scene,
     SchematicRenderer, SketchRenderer,
 };
 
@@ -70,7 +70,9 @@ fn centre_pixel<R: MoleculeRenderer>(state: &egui_wgpu::RenderState, renderer: R
         ..ImageExportRequest::default()
     };
     // Overlay bounds come from the previous frame: render once to build them.
-    viewport.render_image(state, &request).expect("first export");
+    viewport
+        .render_image(state, &request)
+        .expect("first export");
     let image = viewport.render_image(state, &request).expect("export");
     let i = ((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize;
     let p = &image.rgba[i..i + 4];
@@ -88,7 +90,10 @@ fn assert_red(name: &str, p: [u8; 4]) {
 #[test]
 fn offscreen_keeps_far_overlays_inside_the_clip_planes() {
     let Some(state) = render_state() else { return };
-    assert_red("OffscreenRenderer", centre_pixel(&state, OffscreenRenderer::new()));
+    assert_red(
+        "OffscreenRenderer",
+        centre_pixel(&state, OffscreenRenderer::new()),
+    );
 }
 
 #[test]
@@ -103,11 +108,17 @@ fn presentation_keeps_far_overlays_inside_the_clip_planes() {
 #[test]
 fn schematic_keeps_far_overlays_inside_the_clip_planes() {
     let Some(state) = render_state() else { return };
-    assert_red("SchematicRenderer", centre_pixel(&state, SchematicRenderer::new()));
+    assert_red(
+        "SchematicRenderer",
+        centre_pixel(&state, SchematicRenderer::new()),
+    );
 }
 
 #[test]
 fn sketch_keeps_far_overlays_inside_the_clip_planes() {
     let Some(state) = render_state() else { return };
-    assert_red("SketchRenderer", centre_pixel(&state, SketchRenderer::new()));
+    assert_red(
+        "SketchRenderer",
+        centre_pixel(&state, SketchRenderer::new()),
+    );
 }

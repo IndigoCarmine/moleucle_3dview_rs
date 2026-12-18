@@ -26,8 +26,8 @@ fn test_mol2_read_success() {
 
 #[test]
 fn test_mol2_atom_count() {
-    let mol = Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH))
-        .expect("Failed to load Benzene.mol2");
+    let mol =
+        Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH)).expect("Failed to load Benzene.mol2");
 
     // Benzene: C6H6 = 12 atoms
     assert_eq!(
@@ -39,8 +39,8 @@ fn test_mol2_atom_count() {
 
 #[test]
 fn test_mol2_bond_count() {
-    let mol = Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH))
-        .expect("Failed to load Benzene.mol2");
+    let mol =
+        Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH)).expect("Failed to load Benzene.mol2");
 
     // Benzene: 6 C-C bonds + 6 C-H bonds = 12 bonds
     assert_eq!(
@@ -52,26 +52,39 @@ fn test_mol2_bond_count() {
 
 #[test]
 fn test_mol2_atom_data() {
-    let mol = Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH))
-        .expect("Failed to load Benzene.mol2");
+    let mol =
+        Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH)).expect("Failed to load Benzene.mol2");
 
     // Check first atom exists and has valid position
     assert!(!mol.atoms.is_empty(), "Should have at least one atom");
 
     let first_atom = &mol.atoms[0];
-    assert!(!first_atom.element.is_empty(), "Atom should have element symbol");
+    assert!(
+        !first_atom.element.is_empty(),
+        "Atom should have element symbol"
+    );
     // Position should be valid numbers (not NaN, not infinity)
-    assert!(first_atom.position.x.is_finite(), "X coordinate should be finite");
-    assert!(first_atom.position.y.is_finite(), "Y coordinate should be finite");
-    assert!(first_atom.position.z.is_finite(), "Z coordinate should be finite");
+    assert!(
+        first_atom.position.x.is_finite(),
+        "X coordinate should be finite"
+    );
+    assert!(
+        first_atom.position.y.is_finite(),
+        "Y coordinate should be finite"
+    );
+    assert!(
+        first_atom.position.z.is_finite(),
+        "Z coordinate should be finite"
+    );
 }
 
 #[test]
 fn test_mol2_element_symbols() {
-    let mol = Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH))
-        .expect("Failed to load Benzene.mol2");
+    let mol =
+        Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH)).expect("Failed to load Benzene.mol2");
 
-    let elements: std::collections::HashSet<_> = mol.atoms.iter().map(|a| a.element.to_string()).collect();
+    let elements: std::collections::HashSet<_> =
+        mol.atoms.iter().map(|a| a.element.to_string()).collect();
 
     // Benzene should only have C and H
     assert!(
@@ -95,8 +108,8 @@ fn test_mol2_element_symbols() {
 
 #[test]
 fn test_mol2_bond_validity() {
-    let mol = Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH))
-        .expect("Failed to load Benzene.mol2");
+    let mol =
+        Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH)).expect("Failed to load Benzene.mol2");
 
     // Check all bonds reference valid atoms
     for bond in &mol.bonds {
@@ -110,7 +123,10 @@ fn test_mol2_bond_validity() {
             "Bond atom_b index {} out of range",
             bond.atom_b
         );
-        assert!(bond.atom_a != bond.atom_b, "Bond should not connect same atom");
+        assert!(
+            bond.atom_a != bond.atom_b,
+            "Bond should not connect same atom"
+        );
     }
 }
 
@@ -120,10 +136,7 @@ fn test_mol2_bond_validity() {
 
 #[test]
 fn test_pdb_file_exists() {
-    assert!(
-        Path::new(A_PDB_PATH).exists(),
-        "A.pdb file should exist"
-    );
+    assert!(Path::new(A_PDB_PATH).exists(), "A.pdb file should exist");
 }
 
 #[test]
@@ -134,21 +147,15 @@ fn test_pdb_read_success() {
 
 #[test]
 fn test_pdb_atom_count() {
-    let mol = Molecule::from_pdb(Path::new(A_PDB_PATH))
-        .expect("Failed to load A.pdb");
+    let mol = Molecule::from_pdb(Path::new(A_PDB_PATH)).expect("Failed to load A.pdb");
 
     // A.pdb should have 24 atoms (from file content)
-    assert_eq!(
-        mol.atoms.len(),
-        24,
-        "A.pdb should have 24 atoms"
-    );
+    assert_eq!(mol.atoms.len(), 24, "A.pdb should have 24 atoms");
 }
 
 #[test]
 fn test_pdb_bond_count() {
-    let mol = Molecule::from_pdb(Path::new(A_PDB_PATH))
-        .expect("Failed to load A.pdb");
+    let mol = Molecule::from_pdb(Path::new(A_PDB_PATH)).expect("Failed to load A.pdb");
 
     // A.pdb has explicit CONECT records specifying 25 bonds
     assert_eq!(
@@ -160,8 +167,7 @@ fn test_pdb_bond_count() {
 
 #[test]
 fn test_pdb_atom_data() {
-    let mol = Molecule::from_pdb(Path::new(A_PDB_PATH))
-        .expect("Failed to load A.pdb");
+    let mol = Molecule::from_pdb(Path::new(A_PDB_PATH)).expect("Failed to load A.pdb");
 
     // Check that atoms have valid data
     for (idx, atom) in mol.atoms.iter().enumerate() {
@@ -190,16 +196,13 @@ fn test_pdb_atom_data() {
 
 #[test]
 fn test_pdb_element_extraction() {
-    let mol = Molecule::from_pdb(Path::new(A_PDB_PATH))
-        .expect("Failed to load A.pdb");
+    let mol = Molecule::from_pdb(Path::new(A_PDB_PATH)).expect("Failed to load A.pdb");
 
-    let elements: std::collections::HashSet<_> = mol.atoms.iter().map(|a| a.element.to_string()).collect();
+    let elements: std::collections::HashSet<_> =
+        mol.atoms.iter().map(|a| a.element.to_string()).collect();
 
     // A.pdb contains mainly carbon and hydrogen
-    assert!(
-        elements.contains("C"),
-        "A.pdb should contain carbon atoms"
-    );
+    assert!(elements.contains("C"), "A.pdb should contain carbon atoms");
     assert!(
         elements.contains("H"),
         "A.pdb should contain hydrogen atoms"
@@ -208,8 +211,7 @@ fn test_pdb_element_extraction() {
 
 #[test]
 fn test_pdb_bond_validity() {
-    let mol = Molecule::from_pdb(Path::new(A_PDB_PATH))
-        .expect("Failed to load A.pdb");
+    let mol = Molecule::from_pdb(Path::new(A_PDB_PATH)).expect("Failed to load A.pdb");
 
     // Check all bonds reference valid atoms
     for bond in &mol.bonds {
@@ -225,7 +227,10 @@ fn test_pdb_bond_validity() {
             bond.atom_b,
             mol.atoms.len()
         );
-        assert!(bond.atom_a != bond.atom_b, "Bond should not connect same atom");
+        assert!(
+            bond.atom_a != bond.atom_b,
+            "Bond should not connect same atom"
+        );
         assert!(bond.atom_a < bond.atom_b, "Bond indices should be ordered");
     }
 }
@@ -256,7 +261,10 @@ fn test_atom_record_short_line() {
     let line = "ATOM";
 
     let record = AtomRecord::from_line(line);
-    assert!(record.is_none(), "Should not parse line shorter than 54 chars");
+    assert!(
+        record.is_none(),
+        "Should not parse line shorter than 54 chars"
+    );
 }
 
 #[test]
@@ -298,10 +306,9 @@ fn test_atom_record_roundtrip() {
 
 #[test]
 fn test_mol2_pdb_different_formats() {
-    let mol2 = Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH))
-        .expect("Failed to load Benzene.mol2");
-    let pdb = Molecule::from_pdb(Path::new(A_PDB_PATH))
-        .expect("Failed to load A.pdb");
+    let mol2 =
+        Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH)).expect("Failed to load Benzene.mol2");
+    let pdb = Molecule::from_pdb(Path::new(A_PDB_PATH)).expect("Failed to load A.pdb");
 
     // Both should have atoms and bonds
     assert!(!mol2.atoms.is_empty());
@@ -324,19 +331,13 @@ fn test_mol2_pdb_different_formats() {
 #[test]
 fn test_mol2_nonexistent_file() {
     let result = Molecule::from_mol2(Path::new("nonexistent.mol2"));
-    assert!(
-        result.is_err(),
-        "Should return error for nonexistent file"
-    );
+    assert!(result.is_err(), "Should return error for nonexistent file");
 }
 
 #[test]
 fn test_pdb_nonexistent_file() {
     let result = Molecule::from_pdb(Path::new("nonexistent.pdb"));
-    assert!(
-        result.is_err(),
-        "Should return error for nonexistent file"
-    );
+    assert!(result.is_err(), "Should return error for nonexistent file");
 }
 
 #[test]
@@ -366,8 +367,8 @@ fn test_mol2_invalid_format() {
 
 #[test]
 fn test_atom_position_range() {
-    let mol = Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH))
-        .expect("Failed to load Benzene.mol2");
+    let mol =
+        Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH)).expect("Failed to load Benzene.mol2");
 
     // Get min/max coordinates
     let mut min_x = f32::MAX;
@@ -402,8 +403,7 @@ fn test_atom_position_range() {
 
 #[test]
 fn test_pdb_position_range() {
-    let mol = Molecule::from_pdb(Path::new(A_PDB_PATH))
-        .expect("Failed to load A.pdb");
+    let mol = Molecule::from_pdb(Path::new(A_PDB_PATH)).expect("Failed to load A.pdb");
 
     // Get min/max coordinates
     let mut min_x = f32::MAX;
@@ -437,8 +437,8 @@ fn test_pdb_position_range() {
 
 #[test]
 fn test_bond_distance_stats() {
-    let mol = Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH))
-        .expect("Failed to load Benzene.mol2");
+    let mol =
+        Molecule::from_mol2(Path::new(BENZENE_MOL2_PATH)).expect("Failed to load Benzene.mol2");
 
     let mut min_dist = f32::MAX;
     let mut max_dist = f32::MIN;

@@ -401,11 +401,7 @@ fn dark_palette_on_screen_and_exported() {
 struct RedRod(Vec3, Vec3);
 
 impl moleucle_3dview_rs::AdditionalRender for RedRod {
-    fn update_scene(
-        &self,
-        scene: &mut moleucle_3dview_rs::Scene,
-        _frame: &RenderFrameState<'_>,
-    ) {
+    fn update_scene(&self, scene: &mut moleucle_3dview_rs::Scene, _frame: &RenderFrameState<'_>) {
         self.add_cylinder(scene, self.0, self.1, 0.04, (1.0, 0.0, 0.0, 1.0));
     }
 }

@@ -531,13 +531,10 @@ impl Molecule {
     /// coordinates disagree rather than silently dropping the connectivity.
     pub fn invalid_bonds(&self) -> impl Iterator<Item = (usize, &Bond)> {
         let atom_count = self.atoms.len();
-        self.bonds
-            .iter()
-            .enumerate()
-            .filter(move |(_, bond)| {
-                let (a, b) = bond.endpoints();
-                a >= atom_count || b >= atom_count
-            })
+        self.bonds.iter().enumerate().filter(move |(_, bond)| {
+            let (a, b) = bond.endpoints();
+            a >= atom_count || b >= atom_count
+        })
     }
 
     pub fn center(&self) -> Vec3 {
@@ -1217,8 +1214,7 @@ mod tests {
 
     #[test]
     fn set_positions_rejects_length_mismatch() {
-        let mut mol =
-            Molecule::from_atoms_bonds(vec![atom_at("C", 0.0, 0.0, 0.0)], Vec::new());
+        let mut mol = Molecule::from_atoms_bonds(vec![atom_at("C", 0.0, 0.0, 0.0)], Vec::new());
         // Five in-place updates, so the generation counter is non-zero.
         for _ in 0..5 {
             mol.set_positions(&[Vec3::new(0.0, 0.0, 0.0)]).unwrap();

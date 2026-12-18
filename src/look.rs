@@ -768,7 +768,8 @@ pub fn srgb_to_linear(c: f32) -> f32 {
 
 /// WCAG relative luminance of an sRGB colour.
 pub fn relative_luminance(rgb: [f32; 3]) -> f32 {
-    0.2126 * srgb_to_linear(rgb[0]) + 0.7152 * srgb_to_linear(rgb[1])
+    0.2126 * srgb_to_linear(rgb[0])
+        + 0.7152 * srgb_to_linear(rgb[1])
         + 0.0722 * srgb_to_linear(rgb[2])
 }
 
@@ -824,7 +825,9 @@ mod tests {
         [c[0], c[1], c[2]]
     }
 
-    const ELEMENTS: [&str; 12] = ["C", "N", "O", "F", "P", "S", "Cl", "Br", "I", "B", "Si", "Xx"];
+    const ELEMENTS: [&str; 12] = [
+        "C", "N", "O", "F", "P", "S", "Cl", "Br", "I", "B", "Si", "Xx",
+    ];
 
     #[test]
     fn unit_colours_keep_3_to_1_contrast_against_their_background() {
@@ -833,7 +836,10 @@ mod tests {
             for i in 0..40 {
                 let c = rgb(unit_color(theme, i));
                 let ratio = contrast_ratio(c, bg);
-                assert!(ratio >= 3.0, "{theme:?} unit {i} {c:?}: contrast {ratio:.2}");
+                assert!(
+                    ratio >= 3.0,
+                    "{theme:?} unit {i} {c:?}: contrast {ratio:.2}"
+                );
             }
         }
     }

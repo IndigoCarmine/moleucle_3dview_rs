@@ -109,10 +109,22 @@ mod tests {
 
         // Column-major perspective for a +z-forward, [0, 1] depth range.
         Mat4::new([
-            f, 0.0, 0.0, 0.0, //
-            0.0, f, 0.0, 0.0, //
-            0.0, 0.0, far / (far - near), 1.0, //
-            0.0, 0.0, -(far * near) / (far - near), 0.0,
+            f,
+            0.0,
+            0.0,
+            0.0, //
+            0.0,
+            f,
+            0.0,
+            0.0, //
+            0.0,
+            0.0,
+            far / (far - near),
+            1.0, //
+            0.0,
+            0.0,
+            -(far * near) / (far - near),
+            0.0,
         ])
         .data
     }

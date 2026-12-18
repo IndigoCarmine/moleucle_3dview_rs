@@ -45,7 +45,9 @@ use crate::renderer::MoleculeRenderer;
 use crate::scene_types::Scene;
 use egui::TextureId;
 use egui_wgpu::wgpu;
-use gpu::{BondInstance, Globals, Gpu, ImageUniform, MeshVertex, PostUniform, SphereInstance, Targets};
+use gpu::{
+    BondInstance, Globals, Gpu, ImageUniform, MeshVertex, PostUniform, SphereInstance, Targets,
+};
 use lin_alg::f32::Vec3;
 
 /// Above this many atoms, still frames are not supersampled.
@@ -510,9 +512,11 @@ impl PresentationRenderer {
                 let Some(mesh) = batch.scene.meshes.get(entity.mesh) else {
                     continue;
                 };
-                let scale = entity
-                    .scale_partial
-                    .unwrap_or(Vec3::new(entity.scale, entity.scale, entity.scale));
+                let scale = entity.scale_partial.unwrap_or(Vec3::new(
+                    entity.scale,
+                    entity.scale,
+                    entity.scale,
+                ));
                 let color = [
                     entity.color.0,
                     entity.color.1,
@@ -570,8 +574,7 @@ impl PresentationRenderer {
 
         // --- Quality for this frame ---------------------------------------
         let size = (self.width, self.height);
-        let moving =
-            size == self.last_size && self.last_view.is_some_and(|v| v != frame.view_proj);
+        let moving = size == self.last_size && self.last_view.is_some_and(|v| v != frame.view_proj);
         let interactive = match self.quality {
             Quality::Auto => moving,
             Quality::Full => false,
@@ -736,8 +739,13 @@ impl PresentationRenderer {
             .collect();
 
         let (r, rn) = depth_linearization(&frame.view_proj);
-        let lin3 =
-            |c: [f32; 3]| [srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2])];
+        let lin3 = |c: [f32; 3]| {
+            [
+                srgb_to_linear(c[0]),
+                srgb_to_linear(c[1]),
+                srgb_to_linear(c[2]),
+            ]
+        };
         let bgl = lin3([bg[0], bg[1], bg[2]]);
         let sil = &look.silhouette;
         let sil_mode = if sil.width_px <= 0.0 {
@@ -934,7 +942,13 @@ impl PresentationRenderer {
         }
 
         let output_view = self.output_view.as_ref().expect("checked above");
-        fullscreen(&mut encoder, "presentation-ssao", &targets.ao_a, &gpu.ssao, &targets.ssao_bg);
+        fullscreen(
+            &mut encoder,
+            "presentation-ssao",
+            &targets.ao_a,
+            &gpu.ssao,
+            &targets.ssao_bg,
+        );
         if ao_on || shadow_on {
             fullscreen(
                 &mut encoder,
@@ -1080,7 +1094,14 @@ fn focal_px(m: &[f32; 16], height: f32) -> f32 {
 
 /// The eye: the world point whose clip x, y and w are all zero.
 fn eye_from_view_proj(m: &[f32; 16]) -> Option<Vec3> {
-    let row = |r: usize| [m[r] as f64, m[4 + r] as f64, m[8 + r] as f64, m[12 + r] as f64];
+    let row = |r: usize| {
+        [
+            m[r] as f64,
+            m[4 + r] as f64,
+            m[8 + r] as f64,
+            m[12 + r] as f64,
+        ]
+    };
     let rows = [row(0), row(1), row(3)];
     let det3 = |a: [[f64; 3]; 3]| {
         a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
@@ -1240,12 +1261,14 @@ impl MoleculeRenderer for PresentationRenderer {
 
     fn overlay_bounding_sphere(&self) -> Option<(Vec3, f32)> {
         crate::renderer::sphere_around(self.overlay_batches.iter().flat_map(|batch| {
-            let points = batch.vertices.iter().map(|v| {
-                (Vec3::new(v.position[0], v.position[1], v.position[2]), 0.0)
-            });
-            let spheres = batch.spheres.iter().map(|s| {
-                (Vec3::new(s.center[0], s.center[1], s.center[2]), s.radius)
-            });
+            let points = batch
+                .vertices
+                .iter()
+                .map(|v| (Vec3::new(v.position[0], v.position[1], v.position[2]), 0.0));
+            let spheres = batch
+                .spheres
+                .iter()
+                .map(|s| (Vec3::new(s.center[0], s.center[1], s.center[2]), s.radius));
             points.chain(spheres)
         }))
     }

@@ -75,8 +75,7 @@ impl AdditionalRender for AtomPairRender {
         let color = (self.color.0, self.color.1, self.color.2, 1.0);
         with_state_by_type::<AtomPairState, ()>(states, |state| {
             for &(a, b) in &state.pairs {
-                let (Some(atom_a), Some(atom_b)) =
-                    (molecule.atoms.get(a), molecule.atoms.get(b))
+                let (Some(atom_a), Some(atom_b)) = (molecule.atoms.get(a), molecule.atoms.get(b))
                 else {
                     continue;
                 };
@@ -86,13 +85,7 @@ impl AdditionalRender for AtomPairRender {
                     continue;
                 }
 
-                self.add_cylinder(
-                    scene,
-                    atom_a.position,
-                    atom_b.position,
-                    self.radius,
-                    color,
-                );
+                self.add_cylinder(scene, atom_a.position, atom_b.position, self.radius, color);
             }
         });
     }

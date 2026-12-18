@@ -794,17 +794,19 @@ impl OffscreenRenderer {
             append_scene_triangles(&batch.scene, &mut batch.vertices, MAX_RENDER_VERTICES);
 
             batch.cylinders.clear();
-            batch.cylinders.extend(batch.scene.cylinder_impostors.iter().map(|c| {
-                let color = pack_rgba(c.color);
-                CylinderInstance {
-                    a: c.start,
-                    radius: c.radius,
-                    b: c.end,
-                    split: 0.0,
-                    color_a: color,
-                    color_b: color,
-                }
-            }));
+            batch
+                .cylinders
+                .extend(batch.scene.cylinder_impostors.iter().map(|c| {
+                    let color = pack_rgba(c.color);
+                    CylinderInstance {
+                        a: c.start,
+                        radius: c.radius,
+                        b: c.end,
+                        split: 0.0,
+                        color_a: color,
+                        color_b: color,
+                    }
+                }));
 
             // Bounds (for frustum culling) and the draw phase in one pass over
             // the geometry, rather than one pass each.
@@ -1114,115 +1116,118 @@ impl OffscreenRenderer {
             // opaque-before-translucent ordering still holds across the whole
             // tiling rather than only within one image.
             for translucent_phase in [false, true] {
-              for &image_offset in &image_offsets {
-                pass.set_bind_group(1, &gpu.image_bind_group, &[image_offset]);
-                if molecule_translucent == translucent_phase {
-                    let depth_write = !molecule_translucent;
+                for &image_offset in &image_offsets {
+                    pass.set_bind_group(1, &gpu.image_bind_group, &[image_offset]);
+                    if molecule_translucent == translucent_phase {
+                        let depth_write = !molecule_translucent;
 
-                    if use_lines {
-                        // Two instanced draws, no baked vertices: four vertices
-                        // per bond (its two half-coloured halves) and six per
-                        // atom that no visible bond reaches.
-                        if gpu.bond_line_count > 0 {
-                            if let Some(buffer) = &gpu.bond_line_buffer {
-                                pass.set_pipeline(gpu.bond_line_pipeline.get(depth_write));
-                                pass.set_vertex_buffer(0, buffer.slice(..));
-                                pass.draw(0..4, 0..gpu.bond_line_count);
-                            }
-                        }
-                        if gpu.atom_cross_count > 0 {
-                            if let Some(buffer) = &gpu.atom_cross_buffer {
-                                pass.set_pipeline(gpu.atom_cross_pipeline.get(depth_write));
-                                pass.set_vertex_buffer(0, buffer.slice(..));
-                                pass.draw(0..6, 0..gpu.atom_cross_count);
-                            }
-                        }
-                    } else {
-                        // Sticks first, then the balls: the order the old mesh
-                        // baked them in, which is what a translucent molecule
-                        // (drawn without depth writes) blends by.
-                        if use_sticks && gpu.stick_instance_count > 0 {
-                            if let Some(buffer) = &gpu.stick_instance_buffer {
-                                let sticks = if rim {
-                                    &gpu.cylinder_outlined_pipeline
-                                } else {
-                                    &gpu.cylinder_pipeline
-                                };
-                                pass.set_pipeline(sticks.get(depth_write));
-                                pass.set_vertex_buffer(0, buffer.slice(..));
-                                pass.draw(0..CYLINDER_VERTICES, 0..gpu.stick_instance_count);
-                            }
-                        }
-                        if gpu.circles_instance_count > 0 {
-                            if let Some(buffer) = &gpu.circles_instance_buffer {
-                                if circles {
-                                    let pipeline = if rim {
-                                        &gpu.circles_outlined_pipeline
-                                    } else {
-                                        &gpu.circles_pipeline
-                                    };
-                                    pass.set_pipeline(pipeline.get(depth_write));
-                                    pass.set_vertex_buffer(0, gpu.circles_quad_buffer.slice(..));
-                                    pass.set_vertex_buffer(1, buffer.slice(..));
-                                    pass.draw(0..6, 0..gpu.circles_instance_count);
-                                } else {
-                                    let pipeline = if rim {
-                                        &gpu.sphere_outlined_pipeline
-                                    } else {
-                                        &gpu.sphere_pipeline
-                                    };
-                                    pass.set_pipeline(pipeline.get(depth_write));
+                        if use_lines {
+                            // Two instanced draws, no baked vertices: four vertices
+                            // per bond (its two half-coloured halves) and six per
+                            // atom that no visible bond reaches.
+                            if gpu.bond_line_count > 0 {
+                                if let Some(buffer) = &gpu.bond_line_buffer {
+                                    pass.set_pipeline(gpu.bond_line_pipeline.get(depth_write));
                                     pass.set_vertex_buffer(0, buffer.slice(..));
-                                    pass.draw(
-                                        0..SPHERE_VERTICES,
-                                        0..gpu.circles_instance_count,
-                                    );
+                                    pass.draw(0..4, 0..gpu.bond_line_count);
+                                }
+                            }
+                            if gpu.atom_cross_count > 0 {
+                                if let Some(buffer) = &gpu.atom_cross_buffer {
+                                    pass.set_pipeline(gpu.atom_cross_pipeline.get(depth_write));
+                                    pass.set_vertex_buffer(0, buffer.slice(..));
+                                    pass.draw(0..6, 0..gpu.atom_cross_count);
+                                }
+                            }
+                        } else {
+                            // Sticks first, then the balls: the order the old mesh
+                            // baked them in, which is what a translucent molecule
+                            // (drawn without depth writes) blends by.
+                            if use_sticks && gpu.stick_instance_count > 0 {
+                                if let Some(buffer) = &gpu.stick_instance_buffer {
+                                    let sticks = if rim {
+                                        &gpu.cylinder_outlined_pipeline
+                                    } else {
+                                        &gpu.cylinder_pipeline
+                                    };
+                                    pass.set_pipeline(sticks.get(depth_write));
+                                    pass.set_vertex_buffer(0, buffer.slice(..));
+                                    pass.draw(0..CYLINDER_VERTICES, 0..gpu.stick_instance_count);
+                                }
+                            }
+                            if gpu.circles_instance_count > 0 {
+                                if let Some(buffer) = &gpu.circles_instance_buffer {
+                                    if circles {
+                                        let pipeline = if rim {
+                                            &gpu.circles_outlined_pipeline
+                                        } else {
+                                            &gpu.circles_pipeline
+                                        };
+                                        pass.set_pipeline(pipeline.get(depth_write));
+                                        pass.set_vertex_buffer(
+                                            0,
+                                            gpu.circles_quad_buffer.slice(..),
+                                        );
+                                        pass.set_vertex_buffer(1, buffer.slice(..));
+                                        pass.draw(0..6, 0..gpu.circles_instance_count);
+                                    } else {
+                                        let pipeline = if rim {
+                                            &gpu.sphere_outlined_pipeline
+                                        } else {
+                                            &gpu.sphere_pipeline
+                                        };
+                                        pass.set_pipeline(pipeline.get(depth_write));
+                                        pass.set_vertex_buffer(0, buffer.slice(..));
+                                        pass.draw(
+                                            0..SPHERE_VERTICES,
+                                            0..gpu.circles_instance_count,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    for batch in &self.additional_batches {
+                        if batch.translucent != translucent_phase {
+                            continue;
+                        }
+                        let depth_write = !batch.translucent;
+
+                        if batch.vertex_count > 0 {
+                            if let (Some(vertex_buffer), Some(pipeline)) = (
+                                &batch.vertex_buffer,
+                                Self::additional_vertex_pipeline(gpu, batch.pipeline, depth_write),
+                            ) {
+                                pass.set_pipeline(pipeline);
+                                pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+                                pass.draw(0..batch.vertex_count, 0..1);
+                            }
+                        }
+
+                        if batch.cylinder_count > 0 {
+                            if let Some(buffer) = &batch.cylinder_buffer {
+                                pass.set_pipeline(gpu.cylinder_overlay_pipeline.get(depth_write));
+                                pass.set_vertex_buffer(0, buffer.slice(..));
+                                pass.draw(0..CYLINDER_VERTICES, 0..batch.cylinder_count);
+                            }
+                        }
+
+                        if batch.sphere_count > 0 {
+                            if let Some(sphere_buffer) = &batch.sphere_buffer {
+                                pass.set_pipeline(overlay_spheres(depth_write));
+                                if circles {
+                                    pass.set_vertex_buffer(0, gpu.circles_quad_buffer.slice(..));
+                                    pass.set_vertex_buffer(1, sphere_buffer.slice(..));
+                                    pass.draw(0..6, 0..batch.sphere_count);
+                                } else {
+                                    pass.set_vertex_buffer(0, sphere_buffer.slice(..));
+                                    pass.draw(0..SPHERE_VERTICES, 0..batch.sphere_count);
                                 }
                             }
                         }
                     }
                 }
-
-                for batch in &self.additional_batches {
-                    if batch.translucent != translucent_phase {
-                        continue;
-                    }
-                    let depth_write = !batch.translucent;
-
-                    if batch.vertex_count > 0 {
-                        if let (Some(vertex_buffer), Some(pipeline)) = (
-                            &batch.vertex_buffer,
-                            Self::additional_vertex_pipeline(gpu, batch.pipeline, depth_write),
-                        ) {
-                            pass.set_pipeline(pipeline);
-                            pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-                            pass.draw(0..batch.vertex_count, 0..1);
-                        }
-                    }
-
-                    if batch.cylinder_count > 0 {
-                        if let Some(buffer) = &batch.cylinder_buffer {
-                            pass.set_pipeline(gpu.cylinder_overlay_pipeline.get(depth_write));
-                            pass.set_vertex_buffer(0, buffer.slice(..));
-                            pass.draw(0..CYLINDER_VERTICES, 0..batch.cylinder_count);
-                        }
-                    }
-
-                    if batch.sphere_count > 0 {
-                        if let Some(sphere_buffer) = &batch.sphere_buffer {
-                            pass.set_pipeline(overlay_spheres(depth_write));
-                            if circles {
-                                pass.set_vertex_buffer(0, gpu.circles_quad_buffer.slice(..));
-                                pass.set_vertex_buffer(1, sphere_buffer.slice(..));
-                                pass.draw(0..6, 0..batch.sphere_count);
-                            } else {
-                                pass.set_vertex_buffer(0, sphere_buffer.slice(..));
-                                pass.draw(0..SPHERE_VERTICES, 0..batch.sphere_count);
-                            }
-                        }
-                    }
-                }
-              }
             }
         }
 
@@ -1489,8 +1494,8 @@ impl OffscreenRenderer {
             }
             _ => {
                 let measured = crate::renderer::molecule_bounding_sphere(frame.molecule);
-                self.molecule_bounds = measured
-                    .map(|(center, radius)| (frame.geometry_revision, center, radius));
+                self.molecule_bounds =
+                    measured.map(|(center, radius)| (frame.geometry_revision, center, radius));
                 measured
             }
         };
@@ -1552,7 +1557,14 @@ impl OffscreenRenderer {
 /// far camera keeps its precision. `None` for a projection without a finite
 /// centre (orthographic) or a degenerate matrix.
 fn eye_from_view_proj(m: &[f32; 16]) -> Option<Vec3> {
-    let row = |r: usize| [m[r] as f64, m[4 + r] as f64, m[8 + r] as f64, m[12 + r] as f64];
+    let row = |r: usize| {
+        [
+            m[r] as f64,
+            m[4 + r] as f64,
+            m[8 + r] as f64,
+            m[12 + r] as f64,
+        ]
+    };
     let rows = [row(0), row(1), row(3)];
     let det3 = |a: [[f64; 3]; 3]| {
         a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
@@ -1627,9 +1639,10 @@ fn append_scene_triangles(scene: &Scene, out: &mut Vec<Vertex>, max_vertices: us
             continue;
         };
 
-        let scale = entity
-            .scale_partial
-            .unwrap_or(Vec3::new(entity.scale, entity.scale, entity.scale));
+        let scale =
+            entity
+                .scale_partial
+                .unwrap_or(Vec3::new(entity.scale, entity.scale, entity.scale));
         let inv_scale = inverse_scale(scale);
         // Fold the entity's opacity into the color's alpha channel so both
         // per-color alpha and the entity-wide opacity affect blending.
@@ -1640,7 +1653,7 @@ fn append_scene_triangles(scene: &Scene, out: &mut Vec<Vertex>, max_vertices: us
             entity.color.3 * entity.opacity,
         ];
 
-        for tri in mesh.indices.chunks_exact(3) {
+        for tri in mesh.indices.as_chunks::<3>().0 {
             if out.len().saturating_add(3) > max_vertices {
                 return;
             }
@@ -1772,9 +1785,7 @@ mod tests {
     fn molecule_with(atom_count: usize) -> Molecule {
         Molecule::from_atoms_bonds(
             (0..atom_count)
-                .map(|i| {
-                    Atom::new(Vec3::new(i as f32 * 0.15, 0.0, 0.0), Element::new("C"))
-                })
+                .map(|i| Atom::new(Vec3::new(i as f32 * 0.15, 0.0, 0.0), Element::new("C")))
                 .collect(),
             Vec::new(),
         )
@@ -1799,10 +1810,7 @@ mod tests {
             viewer.molecule_opacity,
         )
         .with_geometry_revision(viewer.revision())
-        .with_atom_attrs(
-            viewer.atom_radii.as_deref(),
-            viewer.atom_colors.as_deref(),
-        );
+        .with_atom_attrs(viewer.atom_radii.as_deref(), viewer.atom_colors.as_deref());
 
         renderer.build_geometry_cache_key(&frame)
     }
@@ -2047,7 +2055,10 @@ mod tests {
         // 0.5 * height / tan(22.5°) pixels.
         let expected = 0.5 * 800.0 / (camera.fov_y() * 0.5).tan();
         let got = pixels_per_unit(&m, 800.0);
-        assert!((got - expected).abs() < 1e-2 * expected, "{got} vs {expected}");
+        assert!(
+            (got - expected).abs() < 1e-2 * expected,
+            "{got} vs {expected}"
+        );
     }
 
     #[test]
@@ -2171,7 +2182,10 @@ mod tests {
         let mut previous = key_for(&renderer, &viewer);
         let mut assert_changed = |viewer: &MoleculeViewer, what: &str| {
             let next = key_for(&renderer, viewer);
-            assert_ne!(previous, next, "{what} should invalidate the geometry cache");
+            assert_ne!(
+                previous, next,
+                "{what} should invalidate the geometry cache"
+            );
             previous = next;
         };
 
@@ -2218,7 +2232,11 @@ mod tests {
 
         renderer.set_mesh_resolution(24);
         assert_eq!(base, key_for(&renderer, &viewer));
-        assert_eq!(renderer.mesh_resolution(), 24, "the value is still reported");
+        assert_eq!(
+            renderer.mesh_resolution(),
+            24,
+            "the value is still reported"
+        );
 
         renderer.set_render_style(RenderStyle::Wireframe);
         assert_ne!(base, key_for(&renderer, &viewer));
@@ -2254,7 +2272,10 @@ mod tests {
         let preference = OffscreenRendererPreference::with_mesh_resolution(9);
         assert_eq!(preference.mesh_resolution(), 9);
         let renderer = OffscreenRenderer::new_with_mesh_resolution_and_lod(12, lod);
-        assert_eq!((renderer.mesh_resolution(), renderer.lod_settings()), (12, lod));
+        assert_eq!(
+            (renderer.mesh_resolution(), renderer.lod_settings()),
+            (12, lod)
+        );
     }
 
     /// Normals transform by the inverse transpose of the model matrix, so a
@@ -2295,7 +2316,11 @@ mod tests {
 
         let expected = Vec3::new(1.0, 1.0 / 4.0, 0.0).to_normalized();
         for vertex in &out {
-            for (got, want) in vertex.normal.iter().zip([expected.x, expected.y, expected.z]) {
+            for (got, want) in vertex
+                .normal
+                .iter()
+                .zip([expected.x, expected.y, expected.z])
+            {
                 assert!(
                     (got - want).abs() < 1e-5,
                     "normal {:?} should be {expected:?}",
@@ -2333,7 +2358,11 @@ mod tests {
 
         let mut out = Vec::new();
         append_scene_triangles(&scene, &mut out, 12);
-        assert_eq!(out.len(), 12, "should stop at the budget, on a triangle boundary");
+        assert_eq!(
+            out.len(),
+            12,
+            "should stop at the budget, on a triangle boundary"
+        );
     }
 
     /// The scratch is reused across frames, so `clear` has to keep the storage
@@ -2473,9 +2502,17 @@ mod tests {
         assert!(base.is_some());
 
         assert_eq!(base, build(1, RenderStyle::BallStick, 16, false));
-        assert_ne!(base, build(2, RenderStyle::BallStick, 16, false), "molecule");
+        assert_ne!(
+            base,
+            build(2, RenderStyle::BallStick, 16, false),
+            "molecule"
+        );
         assert_ne!(base, build(1, RenderStyle::Wireframe, 16, false), "style");
-        assert_ne!(base, build(1, RenderStyle::BallStick, 24, false), "resolution");
+        assert_ne!(
+            base,
+            build(1, RenderStyle::BallStick, 24, false),
+            "resolution"
+        );
         assert_ne!(base, build(1, RenderStyle::BallStick, 16, true), "low mode");
     }
 

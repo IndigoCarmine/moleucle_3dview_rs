@@ -26,17 +26,17 @@ pub type ColorFn = fn(&Atom, bool) -> (f32, f32, f32, f32);
 /// same — an exact-case `"Cl"` arm here was simply unreachable.
 pub fn default_color_fn(atom: &Atom, _is_selected: bool) -> (f32, f32, f32, f32) {
     match atom.element.trim().as_bytes() {
-        [b'C' | b'c'] => (0.1, 0.1, 0.1, 1.0),                // Black/Dark Grey
-        [b'H' | b'h'] => (0.9, 0.9, 0.9, 1.0),                // White
-        [b'O' | b'o'] => (0.9, 0.1, 0.1, 1.0),                // Red
-        [b'N' | b'n'] => (0.1, 0.1, 0.9, 1.0),                // Blue
-        [b'S' | b's'] => (0.9, 0.9, 0.1, 1.0),                // Yellow
-        [b'P' | b'p'] => (1.0, 0.6, 0.0, 1.0),                // Orange
-        [b'C' | b'c', b'L' | b'l'] => (0.1, 0.9, 0.1, 1.0),   // Green
-        [b'B' | b'b', b'R' | b'r'] => (0.6, 0.15, 0.1, 1.0),  // Dark red
-        [b'I' | b'i'] => (0.55, 0.15, 0.65, 1.0),             // Purple
-        [b'F' | b'f'] => (0.55, 0.85, 0.45, 1.0),             // Pale green
-        _ => (0.7, 0.7, 0.7, 1.0),                            // Grey
+        [b'C' | b'c'] => (0.1, 0.1, 0.1, 1.0), // Black/Dark Grey
+        [b'H' | b'h'] => (0.9, 0.9, 0.9, 1.0), // White
+        [b'O' | b'o'] => (0.9, 0.1, 0.1, 1.0), // Red
+        [b'N' | b'n'] => (0.1, 0.1, 0.9, 1.0), // Blue
+        [b'S' | b's'] => (0.9, 0.9, 0.1, 1.0), // Yellow
+        [b'P' | b'p'] => (1.0, 0.6, 0.0, 1.0), // Orange
+        [b'C' | b'c', b'L' | b'l'] => (0.1, 0.9, 0.1, 1.0), // Green
+        [b'B' | b'b', b'R' | b'r'] => (0.6, 0.15, 0.1, 1.0), // Dark red
+        [b'I' | b'i'] => (0.55, 0.15, 0.65, 1.0), // Purple
+        [b'F' | b'f'] => (0.55, 0.85, 0.45, 1.0), // Pale green
+        _ => (0.7, 0.7, 0.7, 1.0),             // Grey
     }
 }
 
@@ -526,7 +526,6 @@ impl MoleculeViewer {
         }
         None
     }
-
 }
 
 #[cfg(test)]
@@ -596,7 +595,10 @@ mod tests {
 
         // Looking down -z from far away: atom 1 (z = 3) is nearest.
         let picked = viewer.pick(Vec3::new(0.0, 0.0, 40.0), Vec3::new(0.0, 0.0, -1.0));
-        assert!(matches!(picked, Some(ViewerEvent::AtomClicked(1))), "{picked:?}");
+        assert!(
+            matches!(picked, Some(ViewerEvent::AtomClicked(1))),
+            "{picked:?}"
+        );
     }
 
     #[test]
@@ -689,6 +691,9 @@ mod tests {
         // Aim at the midpoint of the +y replica's bond, which lies between its
         // two atoms and so can only be a bond hit.
         let picked = viewer.pick(Vec3::new(0.0, 10.0, 5.0), Vec3::new(0.0, 0.0, -1.0));
-        assert!(matches!(picked, Some(ViewerEvent::BondClicked(0))), "{picked:?}");
+        assert!(
+            matches!(picked, Some(ViewerEvent::BondClicked(0))),
+            "{picked:?}"
+        );
     }
 }

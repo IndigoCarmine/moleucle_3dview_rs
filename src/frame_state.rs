@@ -1,6 +1,6 @@
 use crate::molecule::Molecule;
-use crate::render_state::SharedRenderStates;
 use crate::offscreen_renderer::RenderStyle;
+use crate::render_state::SharedRenderStates;
 use crate::viewer::ColorFn;
 use lin_alg::f32::Vec3;
 

@@ -25,11 +25,11 @@
 use eframe::egui;
 use egui_wgpu::wgpu;
 use lin_alg::f32::{Quaternion, Vec2, Vec3};
+use moleucle_3dview_rs::presentation::Quality;
 use moleucle_3dview_rs::{
     default_color_fn, Bond, Camera, Look, Molecule, MoleculeRenderer, OffscreenRenderer,
     OrbitalCamera, PresentationRenderer, PresentationStyle, RenderFrameState, RenderStyle,
 };
-use moleucle_3dview_rs::presentation::Quality;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -50,7 +50,9 @@ struct Sample {
 }
 
 fn data_dir() -> PathBuf {
-    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("data");
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("data");
     if here.exists() {
         return here;
     }
@@ -62,7 +64,11 @@ fn load(name: &str) -> Option<Molecule> {
 }
 
 /// Copies of `base` placed by `place(k, position) -> position`, `unit = k`.
-fn replicate(base: &Molecule, copies: usize, place: impl Fn(usize, Vec3) -> Vec3) -> (Molecule, Vec<usize>) {
+fn replicate(
+    base: &Molecule,
+    copies: usize,
+    place: impl Fn(usize, Vec3) -> Vec3,
+) -> (Molecule, Vec<usize>) {
     let n = base.atoms.len();
     let mut atoms = Vec::with_capacity(n * copies);
     let mut bonds = Vec::with_capacity(base.bonds.len() * copies);
@@ -136,7 +142,13 @@ fn tilt(x_deg: f32, y_deg: f32) -> Quaternion {
 
 fn load_samples() -> Vec<Sample> {
     let mut samples = Vec::new();
-    let fallback = || Molecule::load(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Benzene.mol2"))).ok();
+    let fallback = || {
+        Molecule::load(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/Benzene.mol2"
+        )))
+        .ok()
+    };
 
     if let Some(m) = load("rosette.mol2") {
         // Core = the central benzene: the six ring atoms nearest the origin.
@@ -209,7 +221,8 @@ fn load_samples() -> Vec<Sample> {
         let spacing = 2.3;
         for gx in 0..11 {
             for gy in 0..11 {
-                let offset = Vec3::new(gx as f32 * spacing - 11.5, gy as f32 * spacing - 11.5, -1.2);
+                let offset =
+                    Vec3::new(gx as f32 * spacing - 11.5, gy as f32 * spacing - 11.5, -1.2);
                 let (col, col_units) = bta_stack(&base, 8, offset);
                 let base_index = atoms.len();
                 let column = gx * 11 + gy;
@@ -403,7 +416,13 @@ fn render_view(
             // "Spheres": the current renderer's sphere impostors at the van
             // der Waals radius, for a like-for-like comparison.
             let radii: Vec<f32>;
-            let mut f = frame(scene, r.render_style(), 0, Some(scene.current_colors), clear);
+            let mut f = frame(
+                scene,
+                r.render_style(),
+                0,
+                Some(scene.current_colors),
+                clear,
+            );
             if r.render_style() == RenderStyle::Circles {
                 radii = scene
                     .molecule
@@ -417,7 +436,11 @@ fn render_view(
         }
         ViewKind::New { look } => {
             let r = &mut renderers.looks[look];
-            let clear = if scene.transparent { [0.0; 4] } else { r.look().background };
+            let clear = if scene.transparent {
+                [0.0; 4]
+            } else {
+                r.look().background
+            };
             r.ensure_resources(rs, w, h)?;
             let colors = scene.look_colors[look].as_deref();
             let f = frame(scene, r.render_style(), r.mesh_resolution(), colors, clear);
@@ -479,7 +502,10 @@ fn colours(sample: &Sample, unit_mode: bool) -> ViewColours {
     let current: Vec<[f32; 4]> = if unit_mode {
         sample.units.iter().map(|&u| app_palette_color(u)).collect()
     } else {
-        m.atoms.iter().map(|a| app_element_color(&a.element)).collect()
+        m.atoms
+            .iter()
+            .map(|a| app_element_color(&a.element))
+            .collect()
     };
     let looks = Look::presets()
         .iter()
@@ -610,7 +636,10 @@ fn headless_state() -> egui_wgpu::RenderState {
 }
 
 fn all_views() -> Vec<ViewKind> {
-    let mut v = vec![ViewKind::Current { white: true }, ViewKind::Current { white: false }];
+    let mut v = vec![
+        ViewKind::Current { white: true },
+        ViewKind::Current { white: false },
+    ];
     v.extend((0..Look::presets().len()).map(|look| ViewKind::New { look }));
     v
 }
@@ -662,7 +691,12 @@ fn headless_export(dir: &Path, w: u32, h: u32, only: Option<String>) -> Result<(
                 let mut images = Vec::new();
                 for kind in all_views() {
                     let (iw, ih, px) = export_view(&rs, &mut renderers, kind, &scene, w, h, 1)?;
-                    write_png(&dir.join(format!("{tag}_{}.png", kind.file_tag())), iw, ih, &px)?;
+                    write_png(
+                        &dir.join(format!("{tag}_{}.png", kind.file_tag())),
+                        iw,
+                        ih,
+                        &px,
+                    )?;
                     images.push((kind, px));
                 }
                 // Check sheets at half size: the transparent exports
@@ -692,9 +726,17 @@ fn headless_export(dir: &Path, w: u32, h: u32, only: Option<String>) -> Result<(
                     )?;
                 }
                 for (kind, px) in &images {
-                    let corners = [0, (w - 1) as usize, ((h - 1) * w) as usize, (h * w - 1) as usize];
+                    let corners = [
+                        0,
+                        (w - 1) as usize,
+                        ((h - 1) * w) as usize,
+                        (h * w - 1) as usize,
+                    ];
                     if corners.iter().any(|&i| px[i * 4 + 3] != 0) {
-                        println!("WARNING: {tag} {}: a corner is not transparent", kind.label());
+                        println!(
+                            "WARNING: {tag} {}: a corner is not transparent",
+                            kind.label()
+                        );
                     }
                 }
                 println!("wrote {tag}");
@@ -721,7 +763,10 @@ fn composite_over(px: &[u8], bg: [u8; 3]) -> Vec<u8> {
 fn headless_bench(w: u32, h: u32) -> Result<(), String> {
     let rs = headless_state();
     let info = rs.adapter.get_info();
-    println!("adapter: {} ({:?}), output {w}x{h}", info.name, info.backend);
+    println!(
+        "adapter: {} ({:?}), output {w}x{h}",
+        info.name, info.backend
+    );
     println!("| molecule | atoms | style | look | still ms (ssaa) | interacting ms |");
     println!("|---|---:|---|---|---:|---:|");
     let samples = load_samples();
@@ -734,7 +779,10 @@ fn headless_bench(w: u32, h: u32) -> Result<(), String> {
             for kind in all_views() {
                 let mut times = [Vec::new(), Vec::new()];
                 let mut ssaa = 1;
-                for (q, quality) in [Quality::Full, Quality::Interactive].into_iter().enumerate() {
+                for (q, quality) in [Quality::Full, Quality::Interactive]
+                    .into_iter()
+                    .enumerate()
+                {
                     if let ViewKind::New { look } = kind {
                         renderers.looks[look].set_quality(quality);
                     }
@@ -879,7 +927,9 @@ impl GalleryApp {
                 ViewKind::Current { white: false },
                 ViewKind::New { look: 1 },
             ],
-            Layout::AllLooks => (0..Look::presets().len()).map(|look| ViewKind::New { look }).collect(),
+            Layout::AllLooks => (0..Look::presets().len())
+                .map(|look| ViewKind::New { look })
+                .collect(),
             Layout::Single => vec![self.single],
         }
     }
@@ -913,7 +963,10 @@ impl GalleryApp {
                     let name = format!(
                         "{}_{}_{}.png",
                         sample.name,
-                        self.style.label().to_ascii_lowercase().replace([' ', '&'], ""),
+                        self.style
+                            .label()
+                            .to_ascii_lowercase()
+                            .replace([' ', '&'], ""),
                         kind.file_tag(),
                     );
                     match write_png(&dir.join(name), w, h, &px) {
@@ -942,7 +995,10 @@ impl eframe::App for GalleryApp {
             let mut pick = None;
             for (i, s) in self.samples.iter().enumerate() {
                 if ui
-                    .selectable_label(i == self.sample, format!("{} ({} atoms)", s.name, s.molecule.atoms.len()))
+                    .selectable_label(
+                        i == self.sample,
+                        format!("{} ({} atoms)", s.name, s.molecule.atoms.len()),
+                    )
                     .clicked()
                 {
                     pick = Some(i);
@@ -954,7 +1010,10 @@ impl eframe::App for GalleryApp {
             ui.separator();
             ui.label("Style");
             for style in PresentationStyle::ALL {
-                if ui.selectable_label(self.style == style, style.label()).clicked() {
+                if ui
+                    .selectable_label(self.style == style, style.label())
+                    .clicked()
+                {
                     self.style = style;
                     self.renderers.set_style(style);
                 }
@@ -970,21 +1029,31 @@ impl eframe::App for GalleryApp {
             }
             ui.separator();
             ui.label("Layout");
-            ui.radio_value(&mut self.layout, Layout::CurrentVsNew, "Current vs new (2×2)");
+            ui.radio_value(
+                &mut self.layout,
+                Layout::CurrentVsNew,
+                "Current vs new (2×2)",
+            );
             ui.radio_value(&mut self.layout, Layout::AllLooks, "Compare all looks");
             ui.radio_value(&mut self.layout, Layout::Single, "Single large view");
             ui.separator();
             ui.label("Look (single view)");
             for (i, look) in Look::presets().iter().enumerate() {
                 let kind = ViewKind::New { look: i };
-                if ui.selectable_label(self.single == kind, look.name).clicked() {
+                if ui
+                    .selectable_label(self.single == kind, look.name)
+                    .clicked()
+                {
                     self.single = kind;
                     self.layout = Layout::Single;
                 }
             }
             for white in [true, false] {
                 let kind = ViewKind::Current { white };
-                if ui.selectable_label(self.single == kind, kind.label()).clicked() {
+                if ui
+                    .selectable_label(self.single == kind, kind.label())
+                    .clicked()
+                {
                     self.single = kind;
                     self.layout = Layout::Single;
                 }
@@ -1044,7 +1113,15 @@ impl eframe::App for GalleryApp {
             };
             self.times.clear();
             for &kind in &views {
-                match render_view(&rs, &mut self.renderers, kind, &scene, pw, ph, self.wait_gpu) {
+                match render_view(
+                    &rs,
+                    &mut self.renderers,
+                    kind,
+                    &scene,
+                    pw,
+                    ph,
+                    self.wait_gpu,
+                ) {
                     Ok(ms) => self.times.push((kind, ms)),
                     Err(e) => self.status = e,
                 }
@@ -1079,7 +1156,12 @@ impl eframe::App for GalleryApp {
                 if response.hovered() {
                     zoom = ctx.input(|i| i.smooth_scroll_delta.y);
                 }
-                let ms = self.times.iter().find(|(k, _)| *k == kind).map(|t| t.1).unwrap_or(0.0);
+                let ms = self
+                    .times
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .map(|t| t.1)
+                    .unwrap_or(0.0);
                 let quality = match kind {
                     ViewKind::New { look } => {
                         let f = self.renderers.looks[look].last_frame();
@@ -1094,9 +1176,15 @@ impl eframe::App for GalleryApp {
                 let text = format!("{}  {ms:.1} ms{quality}", kind.label());
                 let dark = match kind {
                     ViewKind::Current { white } => !white,
-                    ViewKind::New { look } => Look::presets()[look].theme == moleucle_3dview_rs::Theme::Stage,
+                    ViewKind::New { look } => {
+                        Look::presets()[look].theme == moleucle_3dview_rs::Theme::Stage
+                    }
                 };
-                let color = if dark { egui::Color32::from_gray(220) } else { egui::Color32::from_gray(40) };
+                let color = if dark {
+                    egui::Color32::from_gray(220)
+                } else {
+                    egui::Color32::from_gray(40)
+                };
                 ui.painter().text(
                     rect.min + egui::vec2(6.0, 4.0),
                     egui::Align2::LEFT_TOP,

@@ -2,7 +2,9 @@ use egui_wgpu::wgpu;
 use wgpu::util::DeviceExt;
 
 use super::render_styles::circles::CircleInstance;
-use super::{AtomCrossInstance, BondLineInstance, CircleQuadVertex, CylinderInstance, Uniforms, Vertex};
+use super::{
+    AtomCrossInstance, BondLineInstance, CircleQuadVertex, CylinderInstance, Uniforms, Vertex,
+};
 use crate::periodic::MAX_PERIODIC_IMAGES;
 
 /// One render pipeline in two variants that differ *only* in
@@ -146,11 +148,13 @@ pub(super) fn upload_instances<T: bytemuck::Pod>(
     if fits {
         queue.write_buffer(buffer.as_ref().unwrap(), 0, bytes);
     } else {
-        *buffer = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(label),
-            contents: bytes,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        }));
+        *buffer = Some(
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytes,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            }),
+        );
         *capacity_bytes = bytes.len();
     }
     data.len() as u32
@@ -214,9 +218,7 @@ pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: true,
-                min_binding_size: wgpu::BufferSize::new(
-                    std::mem::size_of::<ImageUniform>() as u64
-                ),
+                min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<ImageUniform>() as u64),
             },
             count: None,
         }],
@@ -350,12 +352,20 @@ pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
         },
     );
     let circles_quad_vertices = [
-        CircleQuadVertex { corner: [-1.0, -1.0] },
-        CircleQuadVertex { corner: [1.0, -1.0] },
+        CircleQuadVertex {
+            corner: [-1.0, -1.0],
+        },
+        CircleQuadVertex {
+            corner: [1.0, -1.0],
+        },
         CircleQuadVertex { corner: [1.0, 1.0] },
-        CircleQuadVertex { corner: [-1.0, -1.0] },
+        CircleQuadVertex {
+            corner: [-1.0, -1.0],
+        },
         CircleQuadVertex { corner: [1.0, 1.0] },
-        CircleQuadVertex { corner: [-1.0, 1.0] },
+        CircleQuadVertex {
+            corner: [-1.0, 1.0],
+        },
     ];
     let circles_quad_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("offscreen-circles-quad-buffer"),
@@ -380,21 +390,21 @@ pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
     let sphere_pipeline = pipeline_set("offscreen-sphere-pipeline", |label, depth_write| {
         impostor(label, depth_write, SPHERE_DRAW)
     });
-    let sphere_outlined_pipeline =
-        pipeline_set("offscreen-sphere-outlined-pipeline", |label, depth_write| {
-            impostor(label, depth_write, SPHERE_OUTLINED_DRAW)
-        });
+    let sphere_outlined_pipeline = pipeline_set(
+        "offscreen-sphere-outlined-pipeline",
+        |label, depth_write| impostor(label, depth_write, SPHERE_OUTLINED_DRAW),
+    );
     let cylinder_pipeline = pipeline_set("offscreen-cylinder-pipeline", |label, depth_write| {
         impostor(label, depth_write, CYLINDER_DRAW)
     });
-    let cylinder_outlined_pipeline =
-        pipeline_set("offscreen-cylinder-outlined-pipeline", |label, depth_write| {
-            impostor(label, depth_write, CYLINDER_OUTLINED_DRAW)
-        });
-    let cylinder_overlay_pipeline =
-        pipeline_set("offscreen-cylinder-overlay-pipeline", |label, depth_write| {
-            impostor(label, depth_write, CYLINDER_OVERLAY_DRAW)
-        });
+    let cylinder_outlined_pipeline = pipeline_set(
+        "offscreen-cylinder-outlined-pipeline",
+        |label, depth_write| impostor(label, depth_write, CYLINDER_OUTLINED_DRAW),
+    );
+    let cylinder_overlay_pipeline = pipeline_set(
+        "offscreen-cylinder-overlay-pipeline",
+        |label, depth_write| impostor(label, depth_write, CYLINDER_OVERLAY_DRAW),
+    );
 
     GpuResources {
         additional_pipeline,
@@ -750,8 +760,11 @@ fn create_circles_pipeline(
 /// A lit shader's source with the shared camera-following lighting
 /// (`light_view_normal`, `light_shade`) appended; see [`crate::lighting`].
 fn lit(shader: &str) -> String {
-    format!("{shader}
-{}", crate::lighting::wgsl())
+    format!(
+        "{shader}
+{}",
+        crate::lighting::wgsl()
+    )
 }
 
 /// The `Uniforms` block every offscreen shader declares. Mirrors the Rust
@@ -1534,7 +1547,10 @@ mod shader_tests {
             ("LINE_SHADER", LINE_SHADER.to_string()),
             ("CIRCLES_SHADER", lit(CIRCLES_SHADER)),
             ("IMPOSTOR_SHADER", impostor_shader_source(false)),
-            ("IMPOSTOR_SHADER (early depth)", impostor_shader_source(true)),
+            (
+                "IMPOSTOR_SHADER (early depth)",
+                impostor_shader_source(true),
+            ),
         ]
     }
 
@@ -1597,7 +1613,10 @@ mod shader_tests {
             CYLINDER_OUTLINED_DRAW,
             CYLINDER_OVERLAY_DRAW,
         ] {
-            assert!(vertex.contains(&draw.vertex_entry), "{draw:?} vs {vertex:?}");
+            assert!(
+                vertex.contains(&draw.vertex_entry),
+                "{draw:?} vs {vertex:?}"
+            );
             assert!(
                 fragment.contains(&draw.fragment_entry),
                 "{draw:?} vs {fragment:?}"
@@ -1674,7 +1693,11 @@ mod shader_tests {
                     },
                     other => panic!("unexpected format {other:?}"),
                 };
-                assert_eq!(*inner, expected, "{} location {location}", draw.vertex_entry);
+                assert_eq!(
+                    *inner, expected,
+                    "{} location {location}",
+                    draw.vertex_entry
+                );
             }
             // The attributes fit inside the stride.
             let end = draw
@@ -1685,8 +1708,14 @@ mod shader_tests {
                 .unwrap();
             assert!(end <= draw.stride, "{}", draw.vertex_entry);
         }
-        assert_eq!(SPHERE_DRAW.stride, std::mem::size_of::<CircleInstance>() as u64);
-        assert_eq!(CYLINDER_DRAW.stride, std::mem::size_of::<CylinderInstance>() as u64);
+        assert_eq!(
+            SPHERE_DRAW.stride,
+            std::mem::size_of::<CircleInstance>() as u64
+        );
+        assert_eq!(
+            CYLINDER_DRAW.stride,
+            std::mem::size_of::<CylinderInstance>() as u64
+        );
     }
 
     /// Every shader binds the same uniform buffer at group 0, so every WGSL
@@ -1696,12 +1725,18 @@ mod shader_tests {
     fn every_wgsl_uniforms_struct_matches_the_rust_layout() {
         let rust_size = std::mem::size_of::<Uniforms>() as u32;
         let offsets = [
-            ("outline_color", std::mem::offset_of!(Uniforms, outline_color)),
+            (
+                "outline_color",
+                std::mem::offset_of!(Uniforms, outline_color),
+            ),
             ("outline_px", std::mem::offset_of!(Uniforms, outline_px)),
             ("eye", std::mem::offset_of!(Uniforms, eye)),
             ("eye_clip", std::mem::offset_of!(Uniforms, eye_clip)),
             ("focal", std::mem::offset_of!(Uniforms, focal)),
-            ("camera_forward", std::mem::offset_of!(Uniforms, camera_forward)),
+            (
+                "camera_forward",
+                std::mem::offset_of!(Uniforms, camera_forward),
+            ),
         ];
 
         for (name, src) in all_shaders() {

@@ -1,5 +1,5 @@
-use moleucle_3dview_rs::camera::{Camera, FlyCamera, OrbitalCamera};
 use lin_alg::f32::{Vec2, Vec3};
+use moleucle_3dview_rs::camera::{Camera, FlyCamera, OrbitalCamera};
 
 #[test]
 fn test_orbital_camera_look_at() {
@@ -192,5 +192,10 @@ fn fit_clip_planes_works_for_the_fly_camera() {
         ..FlyCamera::default()
     };
     fly.fit_clip_planes(Vec3::new_zero(), 50.0);
-    assert!(fly.near > 900.0 && fly.far > 1050.0, "{} {}", fly.near, fly.far);
+    assert!(
+        fly.near > 900.0 && fly.far > 1050.0,
+        "{} {}",
+        fly.near,
+        fly.far
+    );
 }
