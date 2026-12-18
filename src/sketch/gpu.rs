@@ -176,6 +176,7 @@ pub(crate) struct Gpu {
     pub sphere_pipeline: wgpu::RenderPipeline,
     pub cylinder_pipeline: wgpu::RenderPipeline,
     pub composite_pipeline: wgpu::RenderPipeline,
+    pub composite_layer_pipeline: wgpu::RenderPipeline,
     pub overlay_sphere_pipeline: wgpu::RenderPipeline,
     pub overlay_mesh_pipeline: wgpu::RenderPipeline,
 }
@@ -305,31 +306,41 @@ impl Gpu {
         let sphere_pipeline = gbuffer_pipeline("sketch-spheres", "vs_sphere");
         let cylinder_pipeline = gbuffer_pipeline("sketch-cylinders", "vs_cylinder");
 
-        let composite_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("sketch-composite"),
-            layout: Some(&composite_pl),
-            vertex: wgpu::VertexState {
-                module: &composite_module,
-                entry_point: Some("vs_full"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &composite_module,
-                entry_point: Some("fs_composite"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: COLOR_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let composite = |label: &str, entry: &str, blend: Option<wgpu::BlendState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&composite_pl),
+                vertex: wgpu::VertexState {
+                    module: &composite_module,
+                    entry_point: Some("vs_full"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &composite_module,
+                    entry_point: Some(entry),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: COLOR_FORMAT,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let composite_pipeline = composite("sketch-composite", "fs_composite", None);
+        // The translucent layer of a frame with per-atom styles, laid over
+        // the opaque drawing.
+        let composite_layer_pipeline = composite(
+            "sketch-composite-layer",
+            "fs_composite_layer",
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        );
 
         let overlay_depth = Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
@@ -418,6 +429,7 @@ impl Gpu {
             sphere_pipeline,
             cylinder_pipeline,
             composite_pipeline,
+            composite_layer_pipeline,
             overlay_sphere_pipeline,
             overlay_mesh_pipeline,
         }

@@ -4,6 +4,7 @@
 use super::palette::{paint, Paint};
 use super::SketchStyle;
 use crate::atom_radii::{ball_stick_radius, default_ball_stick_bond_radius, vdw_radius};
+use crate::atom_style::{atom_style_at, AtomMode};
 use crate::frame_state::RenderFrameState;
 use crate::offscreen_renderer::RenderStyle;
 use std::collections::HashMap;
@@ -32,11 +33,15 @@ pub(crate) struct GpuPrim {
 /// Everything uploaded for one molecule state.
 #[derive(Default)]
 pub(crate) struct SceneData {
-    /// Spheres first, then cylinders.
+    /// Spheres first, then cylinders; within each, the opaque ones first.
     pub prims: Vec<GpuPrim>,
     pub neighbours: Vec<u32>,
     pub n_spheres: u32,
     pub n_cylinders: u32,
+    /// How many of the spheres and of the cylinders are opaque. The rest
+    /// (only with per-atom styles) are drawn as a translucent layer.
+    pub n_opaque_spheres: u32,
+    pub n_opaque_cylinders: u32,
     /// Centre of the visible atoms (primary image), where the global mark
     /// scale is measured.
     pub focus: [f32; 3],
@@ -82,12 +87,26 @@ fn bond_radius(render_style: RenderStyle) -> Option<f32> {
     }
 }
 
+/// The sketch's own style an atom of per-atom `mode` is drawn in: its
+/// ball-and-stick, its `Circles` spheres (no stick), its licorice for
+/// wireframe.
+pub(crate) fn render_style_of(mode: AtomMode) -> RenderStyle {
+    match mode {
+        AtomMode::BallStick => RenderStyle::BallStick,
+        AtomMode::Spheres => RenderStyle::Circles,
+        AtomMode::Wireframe => RenderStyle::Wireframe,
+    }
+}
+
 pub(crate) fn build(
     frame: &RenderFrameState<'_>,
     style: SketchStyle,
     render_style: RenderStyle,
     unit_coloring: bool,
 ) -> SceneData {
+    if frame.atom_styles.is_some() {
+        return build_per_atom(frame, style, render_style, unit_coloring);
+    }
     let mut out = SceneData::default();
     let Some(mol) = frame.molecule else {
         return out;
@@ -194,13 +213,197 @@ pub(crate) fn build(
         }
     }
     out.n_cylinders = out.prims.len() as u32 - out.n_spheres;
+    out.n_opaque_spheres = out.n_spheres;
+    out.n_opaque_cylinders = out.n_cylinders;
+    finish(&mut out);
+    out
+}
 
+/// Neighbour lists for the shading, over every sphere.
+fn finish(out: &mut SceneData) {
     let (lists, flat) = neighbour_lists(&out.prims[..out.n_spheres as usize]);
     for (prim, (offset, count)) in out.prims.iter_mut().zip(lists) {
         prim.info[1] = offset;
         prim.info[2] = count;
     }
     out.neighbours = flat;
+}
+
+/// [`build`] with per-atom styles: each atom in the sketch style its mode
+/// maps to ([`render_style_of`]), each bond half in its own atom's (none for
+/// a sphere), translucent atoms and halves after the opaque ones with their
+/// opacity in `info.w`.
+fn build_per_atom(
+    frame: &RenderFrameState<'_>,
+    style: SketchStyle,
+    render_style: RenderStyle,
+    unit_coloring: bool,
+) -> SceneData {
+    let mut out = SceneData::default();
+    let (Some(mol), Some(styles)) = (frame.molecule, frame.atom_styles) else {
+        return out;
+    };
+    let n = mol.atoms.len();
+    let fallback = AtomMode::from_render_style(render_style);
+    let translations: Vec<lin_alg::f32::Vec3> = match frame.periodic_images {
+        Some(images) => images.translations().collect(),
+        None => vec![lin_alg::f32::Vec3::new_zero()],
+    };
+
+    let paints: Vec<Paint> = mol
+        .atoms
+        .iter()
+        .enumerate()
+        .map(|(i, atom)| {
+            let unit = if unit_coloring {
+                frame
+                    .atom_colors
+                    .and_then(|c| c.get(i))
+                    .map(|c| [c[0], c[1], c[2]])
+            } else {
+                None
+            };
+            paint(style, &atom.element, unit)
+        })
+        .collect();
+    // Per atom: its sketch style, radius and opacity (0 for hidden atoms).
+    let atoms: Vec<(RenderStyle, f32, f32)> = mol
+        .atoms
+        .iter()
+        .enumerate()
+        .map(|(i, atom)| {
+            let atom_style = atom_style_at(styles, i, fallback);
+            let drawn = render_style_of(atom_style.mode);
+            // Per-atom radii size balls and spheres; a wireframe atom stays
+            // a thin licorice joint whatever its radius says.
+            let radius = match atom_style.mode {
+                AtomMode::Wireframe => LICORICE_RADIUS,
+                _ => frame
+                    .atom_radii
+                    .and_then(|r| r.get(i).copied())
+                    .filter(|r| r.is_finite() && *r > 0.0)
+                    .unwrap_or_else(|| atom_radius(drawn, &atom.element)),
+            };
+            let opacity = if frame.is_atom_visible(i) {
+                atom_style.clamped_opacity()
+            } else {
+                0.0
+            };
+            (drawn, radius, opacity)
+        })
+        .collect();
+
+    let shown: Vec<usize> = (0..n).filter(|&i| atoms[i].2 > 0.0).collect();
+    let mut sum = [0.0f64; 3];
+    for &i in &shown {
+        let p = mol.atoms[i].position;
+        sum[0] += p.x as f64;
+        sum[1] += p.y as f64;
+        sum[2] += p.z as f64;
+    }
+    if !shown.is_empty() {
+        let count = shown.len() as f64;
+        out.focus = [
+            (sum[0] / count) as f32,
+            (sum[1] / count) as f32,
+            (sum[2] / count) as f32,
+        ];
+    }
+
+    // Spheres: the opaque ones, then the translucent ones.
+    for translucent in [false, true] {
+        for (image, t) in translations.iter().enumerate() {
+            for &i in &shown {
+                let (_, radius, opacity) = atoms[i];
+                if (opacity < 1.0) != translucent {
+                    continue;
+                }
+                let p = mol.atoms[i].position + *t;
+                let paint = &paints[i];
+                out.prims.push(GpuPrim {
+                    p0: [p.x, p.y, p.z, radius],
+                    p1: [0.0, 0.0, 0.0, 0.0],
+                    pig_a: pigment4(paint),
+                    pig_b: pigment4(paint),
+                    wash_a: wash4(paint),
+                    wash_b: wash4(paint),
+                    info: [seed(i, image, 0x5eed), 0, 0, opacity.to_bits()],
+                });
+            }
+        }
+        if !translucent {
+            out.n_opaque_spheres = out.prims.len() as u32;
+        }
+    }
+    out.n_spheres = out.prims.len() as u32;
+
+    // Cylinders: whole bonds where both halves are alike, else halves.
+    let mut opaque = Vec::new();
+    let mut translucent = Vec::new();
+    for (image, t) in translations.iter().enumerate() {
+        for (bi, bond) in mol.bonds.iter().enumerate() {
+            let (a, b) = bond.endpoints();
+            if a >= n || b >= n || !frame.is_atom_visible(a) || !frame.is_atom_visible(b) {
+                continue;
+            }
+            let (sa, ra, oa) = atoms[a];
+            let (sb, rb, ob) = atoms[b];
+            let half = |drawn: RenderStyle, opacity: f32| {
+                (opacity > 0.0).then(|| bond_radius(drawn)).flatten()
+            };
+            let (ha, hb) = (half(sa, oa), half(sb, ob));
+            let pa = mol.atoms[a].position + *t;
+            let pb = mol.atoms[b].position + *t;
+            let seed = seed(bi, image, 0xb0d5);
+            let mut push = |prim: GpuPrim, opacity: f32| {
+                if opacity < 1.0 {
+                    translucent.push(prim);
+                } else {
+                    opaque.push(prim);
+                }
+            };
+            if ha.is_some() && ha == hb && oa == ob {
+                let r = ha.unwrap_or_default().min(ra).min(rb);
+                push(
+                    GpuPrim {
+                        p0: [pa.x, pa.y, pa.z, r],
+                        p1: [pb.x, pb.y, pb.z, 1.0],
+                        pig_a: pigment4(&paints[a]),
+                        pig_b: pigment4(&paints[b]),
+                        wash_a: wash4(&paints[a]),
+                        wash_b: wash4(&paints[b]),
+                        info: [seed, 0, 0, oa.to_bits()],
+                    },
+                    oa,
+                );
+                continue;
+            }
+            let mid = (pa + pb) * 0.5;
+            for (radius, end, ball, index, opacity) in [(ha, pa, ra, a, oa), (hb, pb, rb, b, ob)] {
+                let Some(radius) = radius else {
+                    continue;
+                };
+                let paint = &paints[index];
+                push(
+                    GpuPrim {
+                        p0: [end.x, end.y, end.z, radius.min(ball)],
+                        p1: [mid.x, mid.y, mid.z, 1.0],
+                        pig_a: pigment4(paint),
+                        pig_b: pigment4(paint),
+                        wash_a: wash4(paint),
+                        wash_b: wash4(paint),
+                        info: [seed, 0, 0, opacity.to_bits()],
+                    },
+                    opacity,
+                );
+            }
+        }
+    }
+    out.n_opaque_cylinders = opaque.len() as u32;
+    out.n_cylinders = (opaque.len() + translucent.len()) as u32;
+    out.prims.extend(opaque);
+    out.prims.extend(translucent);
+    finish(&mut out);
     out
 }
 

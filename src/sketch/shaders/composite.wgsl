@@ -700,6 +700,23 @@ const MAX_CAND: u32 = 13u;
 
 @fragment
 fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return composite(pos, false);
+}
+
+// The translucent layer (per-atom styles): the nearest translucent primitive
+// in front of the opaque drawing, drawn the same way, faded by its own
+// opacity and with no background, blended over the opaque drawing.
+@fragment
+fn fs_composite_layer(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return composite(pos, true);
+}
+
+// A primitive's own opacity (per-atom styles), stored as f32 bits in info.w.
+fn prim_opacity(p: Prim) -> f32 {
+    return clamp(bitcast<f32>(p.info.w), 0.0, 1.0);
+}
+
+fn composite(pos: vec4<f32>, layer: bool) -> vec4<f32> {
     let pxf = pos.xy;
     let pxi = vec2<i32>(floor(pxf));
     let style = frame.counts.x;
@@ -878,10 +895,24 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if out_a > 1e-5 {
         out_rgb = (frame.outline_color.rgb * line_alpha + mol_rgb * mol_a * (1.0 - line_alpha)) / out_a;
     }
-    let mol_alpha = out_a * frame.params.z;
+    var mol_alpha = out_a * frame.params.z;
 
     var bg_rgb = frame.bg.rgb;
     var bg_a = frame.bg.a;
+    if layer {
+        // The layer's own opacity: the visible primitive's, else (ink and
+        // fill just outside a silhouette) the most opaque one nearby.
+        var opacity = 0.0;
+        if has_surface {
+            opacity = prim_opacity(prim_a);
+        } else {
+            for (var j = 0u; j < nc; j = j + 1u) {
+                opacity = max(opacity, prim_opacity(prims[cand[j] - 1u]));
+            }
+        }
+        mol_alpha = mol_alpha * opacity;
+        bg_a = 0.0;
+    }
     if (frame.counts.w & FLAG_PAPER_TEXTURE) != 0u && bg_a > 0.0 {
         bg_rgb = paper;
     }
