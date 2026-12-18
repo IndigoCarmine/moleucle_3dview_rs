@@ -23,18 +23,14 @@ use render_styles::circles::{fill_circle_instances, fill_sphere_instances, Circl
 use render_styles::per_atom::{Kind as TranslucentKind, PerAtomGeometry, TranslucentOrder};
 use render_styles::sticks::fill_stick_instances;
 
-/// What [`OffscreenRenderer::mesh_resolution`] reports until something sets
-/// it. Kept only so that deprecated accessor returns what it always did.
+/// Reported by the deprecated [`OffscreenRenderer::mesh_resolution`].
 const DEFAULT_MESH_RESOLUTION: usize = 3;
 const SAFE_MAX_VERTEX_BUFFER_BYTES: usize = 240 * 1024 * 1024;
 /// Vertex budget of one overlay's triangle (or line) batch.
 const MAX_RENDER_VERTICES: usize = SAFE_MAX_VERTEX_BUFFER_BYTES / std::mem::size_of::<Vertex>();
 
-/// Maximum instances per `Wireframe` buffer. Sized from the same byte budget as
-/// the impostor cap, against the larger of the two line instance types, so one
-/// limit covers both. At 32 bytes an instance that is ~7.8M bonds — far past
-/// the ~3.1M the old baked-vertex path could hold before it began dropping
-/// atoms silently.
+/// Maximum instances per `Wireframe` buffer, sized against the larger line
+/// instance type so one limit covers both.
 const MAX_LINE_INSTANCES: usize =
     SAFE_MAX_VERTEX_BUFFER_BYTES / std::mem::size_of::<BondLineInstance>();
 
@@ -118,19 +114,11 @@ pub enum RenderStyle {
     /// van der Waals radius, joined by ray-traced cylinder impostors coloured
     /// half and half like the atoms they join.
     BallStick,
-    /// **Withdrawn**: drawn exactly as [`RenderStyle::Circles`] (same pipeline,
-    /// same radii, per-atom radii included).
-    ///
-    /// It drew space-filling exact spheres at the van der Waals radius, which
-    /// overlap so heavily that every hidden layer cost a full shade. The
-    /// variant stays, at its old position, so existing code keeps compiling;
-    /// for van der Waals spheres set per-atom radii on `Circles`.
+    /// **Withdrawn**: drawn exactly as [`RenderStyle::Circles`]. For van der
+    /// Waals spheres set per-atom radii on `Circles`.
     #[deprecated(note = "use RenderStyle::Circles; BallOnly is drawn exactly as Circles")]
     BallOnly,
-    /// Sphere impostors at half the van der Waals radius.
-    ///
-    /// The default. Each atom is a few bytes of instance data rather than a
-    /// mesh, which scales to millions of atoms.
+    /// Sphere impostors at half the van der Waals radius. The default.
     #[default]
     Circles,
     /// Lines for bonds and a small cross per atom.
@@ -151,17 +139,11 @@ struct CircleQuadVertex {
     corner: [f32; 2],
 }
 
-/// One ray-traced cylinder impostor: a `BallStick` stick or an overlay
-/// cylinder from `a` to `b`. The shader colours the part from `a` up to
-/// `split` (a distance along the axis from `a`) with `color_a` and the rest
-/// with `color_b` (packed straight RGBA8, red in the low byte).
-///
-/// The split is stored rather than taken as the midpoint because an opaque
-/// stick is trimmed to the part outside its two balls, asymmetrically when the
-/// balls differ, while its colours still change at the bond's midpoint.
-///
-/// 40 bytes: at MD scale the instance array is the whole geometry budget, so
-/// the colours are packed the way the `Wireframe` lines pack theirs.
+/// One ray-traced cylinder impostor from `a` to `b`. The part from `a` up to
+/// `split` (a distance along the axis) takes `color_a`, the rest `color_b`
+/// (both [`pack_rgba`]). `split` is not always the midpoint: an opaque stick
+/// is trimmed to the part outside its balls, but changes colour at the bond's
+/// midpoint.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 struct CylinderInstance {
@@ -173,13 +155,8 @@ struct CylinderInstance {
     color_b: u32,
 }
 
-/// Per-bond instance for the `Wireframe` style. One instance expands in the
-/// vertex shader into the two half-bond segments that meet at the bond's
-/// midpoint, each taking the colour of the atom on its side.
-///
-/// Colours are packed RGBA8 rather than `[f32; 4]`: at MD scale the instance
-/// array is the whole geometry budget, and four bytes say as much about a line
-/// colour as sixteen do.
+/// Per-bond `Wireframe` instance: two half-bond segments meeting at the
+/// midpoint, each in the colour of the atom on its side.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct BondLineInstance {
@@ -189,12 +166,8 @@ struct BondLineInstance {
     color_b: u32,
 }
 
-/// Per-atom instance for the `Wireframe` style's cross marker, emitted only for
-/// atoms with no visible bond — a bonded atom is already drawn as the endpoint
-/// of its own bonds, so a marker there is 3 extra lines saying nothing.
-///
-/// The cross's half-width lives in `LINE_SHADER`'s `CROSS_SPAN`; only the
-/// shader needs it.
+/// `Wireframe` cross marker for an atom with no visible bond. Its size is
+/// `CROSS_SPAN` in the line shader.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct AtomCrossInstance {
@@ -215,50 +188,32 @@ struct Uniforms {
     view_proj: [f32; 16],
     viewport: [f32; 2],
     focal: f32,
-    /// Outline width in pixels of the colour target. Read by the outlined
-    /// fragment entry points (`CIRCLES_SHADER`'s `fs_outlined`,
-    /// `IMPOSTOR_SHADER`'s `fs_*_outlined`).
+    /// Outline width in pixels, for the outlined fragment entry points.
     outline_px: f32,
     camera_right: [f32; 4],
     camera_up: [f32; 4],
     camera_forward: [f32; 4],
-    /// Outline colour (`rgb`, `a` unused). Read by the same entry points as
-    /// `outline_px`.
+    /// Outline colour (`a` unused).
     outline_color: [f32; 4],
-    /// `xyz`: the eye in world space, the origin of every impostor ray. `w`:
-    /// pixels per world unit at clip `w = 1`, for the impostor rims.
+    /// `xyz`: the eye in world space (impostor ray origin). `w`: pixels per
+    /// world unit at clip `w = 1`.
     eye: [f32; 4],
-    /// The eye through `view_proj`: where every impostor ray's clip
-    /// coordinates start (`x`, `y` and `w` are 0 for a perspective camera).
+    /// The eye through `view_proj`.
     eye_clip: [f32; 4],
 }
 
-/// A dark line of constant on-screen width drawn along the silhouettes of the
-/// molecule's atoms (and bonds), for the classic outlined look. Set it with
-/// [`OffscreenRenderer::set_outline`].
+/// A line of constant on-screen width along the silhouettes of the molecule's
+/// spheres and sticks. Set it with [`OffscreenRenderer::set_outline`].
 ///
-/// In [`RenderStyle::Circles`] and [`RenderStyle::BallStick`] it is a rim along the inside of every sphere's
-/// and every stick's silhouette, computed per pixel by the impostor that draws
-/// it. Where a nearer sphere or stick overlaps a farther one, its rim is drawn
-/// over the farther one; a stick running out of a ball covers the ball's rim
-/// there, and the stick's own rim starts at the ball, so a bond reads as one
-/// connected shape. Because the rim is part of each fragment it works with a
-/// translucent molecule too (the surface's alpha is kept).
-/// [`RenderStyle::Wireframe`] is never outlined.
-///
-/// Overlays from additional renders (highlights, atom pairs, the simulation
-/// cell, ...) are never outlined. Only silhouettes are outlined: the curve
-/// where two interpenetrating spheres, or a stick and a ball, meet is not.
+/// It is a rim inside each impostor's silhouette, so it also works on a
+/// translucent molecule. [`RenderStyle::Wireframe`] and overlays from
+/// additional renders are never outlined, nor are the curves where two
+/// shapes interpenetrate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Outline {
-    /// Line width in pixels of the render target. It stays the same on screen
-    /// however far the camera zooms. A sphere or stick only a few pixels across
-    /// is never more than half rim, so distant atoms do not turn solid.
-    ///
-    /// The interactive view renders at egui points, so this is in points
-    /// there. [`crate::InteractiveMoleculeViewport::render_image`] scales it by
-    /// the export's magnification over the on-screen view (supersampling
-    /// included), so an export shows the same line as the screen.
+    /// Line width in pixels of the render target (egui points in the
+    /// interactive view; [`crate::InteractiveMoleculeViewport::render_image`]
+    /// scales it to match). A sphere is never more than half rim.
     ///
     /// `0.0`, negative or non-finite widths draw no outline.
     pub width_px: f32,
@@ -283,20 +238,12 @@ impl Outline {
     }
 }
 
-/// Whether the molecule's own impostors take their outlined (rim) pipelines
-/// this frame. `false` draws exactly what a renderer without an outline draws.
-///
-/// Every surface style is outlined the same way, by a rim inside each
-/// impostor's silhouette, so neither translucency nor anything else about the
-/// frame matters: only whether there is a visible outline, and whether the
-/// style has surfaces at all.
+/// Whether the molecule's impostors take their outlined (rim) pipelines.
 fn outline_rim(outline: Option<Outline>, render_style: RenderStyle) -> bool {
     outline.is_some_and(|o| o.is_visible()) && drawn_style(render_style) != RenderStyle::Wireframe
 }
 
-/// The style a frame is actually drawn in: the withdrawn
-/// [`RenderStyle::BallOnly`] is drawn as [`RenderStyle::Circles`], every other
-/// style as itself.
+/// The style a frame is drawn in: `BallOnly` is drawn as `Circles`.
 #[allow(deprecated)]
 fn drawn_style(render_style: RenderStyle) -> RenderStyle {
     match render_style {
@@ -313,24 +260,13 @@ fn outline_uniforms(outline: Option<Outline>) -> (f32, [f32; 4]) {
     }
 }
 
-/// Identifies the geometry currently uploaded to the GPU, so an unchanged frame
-/// costs a uniform write and the draw calls, with no CPU rebuild or upload.
-///
-/// Everything about the *molecule* — which molecule, its positions, its colors,
-/// its per-atom overrides — is folded into `geometry_revision`
-/// ([`RenderFrameState::geometry_revision`]). The style is tracked separately
-/// because it is a renderer setting, not part of the frame.
-///
-/// This deliberately does *not* key on the molecule's address. It used to, and
-/// that was the bug: `set_molecule` writes into the viewer's existing `Option`
-/// slot, so replacing the molecule left the pointer unchanged and the cache hit
-/// against geometry for a molecule that no longer existed.
+/// Identifies the geometry uploaded to the GPU; an unchanged key skips the
+/// rebuild and upload. Everything about the molecule is in
+/// [`RenderFrameState::geometry_revision`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct GeometryCacheKey {
     geometry_revision: u64,
     render_style: RenderStyle,
-    /// Whether the frame had per-atom styles, which are drawn by different
-    /// builders into the same buffers.
     per_atom: bool,
 }
 
@@ -344,59 +280,35 @@ pub struct OffscreenRenderer {
     gpu: Option<GpuResources>,
     geometry_cache_key: Option<GeometryCacheKey>,
     additional_renders: Vec<Box<dyn AdditionalRender>>,
-    /// Per-overlay CPU scratch and GPU buffers, index-aligned with
-    /// `additional_renders`. Kept across frames so an unchanged overlay costs a
-    /// `write_buffer` into storage it already owns instead of a fresh
-    /// allocation on both sides.
+    /// Index-aligned with `additional_renders`.
     additional_batches: Vec<AdditionalBatch>,
-    /// Whether the molecule draws in the translucent phase, and the geometry
-    /// revision it was decided at. Deciding means scanning every per-atom color
-    /// for alpha, which is O(atoms); the answer changes only when the colors or
-    /// the whole-molecule opacity do, and both move the revision.
+    /// Whether the molecule draws in the translucent phase, keyed by geometry
+    /// revision.
     translucent_cache: Option<(u64, bool)>,
-    /// The molecule's bounding sphere and the revision it was measured at.
-    /// Recomputing it is O(atoms), and frustum-culling periodic images needs it
-    /// every frame.
+    /// The molecule's bounding sphere, keyed by geometry revision.
     molecule_bounds: Option<(u64, Vec3, f32)>,
-    /// Reusable CPU scratch buffers for the atom and stick instances, kept
-    /// across frames so trajectory playback refills them without reallocating.
+    // CPU scratch reused across frames.
     scratch_circle_instances: Vec<CircleInstance>,
     scratch_stick_instances: Vec<CylinderInstance>,
-    /// Per-atom packed colours the sticks are coloured from.
     scratch_atom_colors: Vec<u32>,
-    /// Reusable CPU scratch for the instanced `Wireframe` geometry.
     scratch_bond_line_instances: Vec<BondLineInstance>,
     scratch_atom_cross_instances: Vec<AtomCrossInstance>,
-    /// Per-atom "has at least one visible bond" flags, rebuilt with the line
-    /// instances and kept only to size the cross pass. Retained so a trajectory
-    /// frame refills it instead of allocating.
     scratch_bonded_atoms: Vec<bool>,
-    /// Silhouette rim for the molecule's surfaces; `None` draws them plain.
     outline: Option<Outline>,
-    /// Geometry of a frame with per-atom styles. Untouched (and empty) while
-    /// frames have none.
+    /// Geometry of a frame with per-atom styles; empty otherwise.
     per_atom: PerAtomGeometry,
-    /// `per_atom`'s translucent part in back-to-front order for the view it
-    /// was sorted for, and that view: the geometry revision and the
-    /// projection's bits.
+    /// `per_atom`'s translucent part sorted back to front, keyed by geometry
+    /// revision and the projection's bits.
     translucent_order: TranslucentOrder,
     translucent_order_key: Option<(u64, [u32; 16])>,
 }
 
-/// One [`AdditionalRender`]'s retained CPU scratch and GPU buffers.
-///
-/// Overlay geometry used to be rebuilt into fresh `Vec`s and uploaded to a
-/// brand-new `wgpu::Buffer` created *inside the render pass*, every batch, every
-/// frame. With several overlays registered that is a steady stream of buffer
-/// creation and CPU allocation on the render path; the main molecule has had a
-/// cache and reusable scratch for exactly this reason.
+/// One [`AdditionalRender`]'s CPU scratch and GPU buffers, kept across frames.
 #[derive(Default)]
 struct AdditionalBatch {
-    /// Reused across frames; cleared and refilled by `update_scene`.
     scene: Scene,
     /// The scene's entities baked into world-space triangles.
     vertices: Vec<Vertex>,
-    /// The scene's cylinder impostors in the GPU instance layout.
     cylinders: Vec<CylinderInstance>,
     pipeline: GpuPipeline,
     vertex_buffer: Option<wgpu::Buffer>,
@@ -408,25 +320,14 @@ struct AdditionalBatch {
     cylinder_buffer: Option<wgpu::Buffer>,
     cylinder_capacity: usize,
     cylinder_count: u32,
-    /// World-space bounds of this batch's geometry, or `None` when it drew
-    /// nothing. Folded into the frame's bounding sphere so frustum culling
-    /// never discards an image whose overlay is on screen even though its atoms
-    /// are not.
+    /// World-space bounds of the geometry, folded into frustum culling.
     bounds: Option<(Vec3, Vec3)>,
-    /// Whether this batch has to draw in the translucent phase. Computed once
-    /// when the batch is rebuilt rather than by rescanning every vertex and
-    /// every impostor on every frame.
     translucent: bool,
-    /// What [`AdditionalRender::revision`] returned when this batch was last
-    /// built. `None` means the overlay does not report one, so it is rebuilt
+    /// [`AdditionalRender::revision`] at the last build; `None` rebuilds
     /// every frame.
     revision: Option<u64>,
-    /// Whether this batch has ever been built. Distinguishes "revision matches,
-    /// reuse the buffers" from "first frame, nothing uploaded yet".
     built: bool,
-    /// Set when the CPU geometry changed and the GPU copy is behind it.
-    /// Without this a steady overlay would re-upload identical bytes every
-    /// frame -- megabytes across the bus for geometry the GPU already has.
+    /// The GPU copy is behind the CPU geometry.
     needs_upload: bool,
 }
 
@@ -526,8 +427,7 @@ impl OffscreenRenderer {
     }
 
     /// Remembered and reported back by [`Self::is_low_mode`], and nothing
-    /// else. `BallStick` used to drop to lines in low mode; its impostors are
-    /// cheaper than those lines were.
+    /// else.
     #[deprecated(note = "there is no low (line) mode any more; every style is drawn in full")]
     pub fn set_is_low_mode(&mut self, low: bool) {
         self.preference.is_low_mode = low;
@@ -539,18 +439,10 @@ impl OffscreenRenderer {
         self.outline
     }
 
-    /// Draw a line along the silhouettes of the molecule's atoms and bonds in
-    /// [`RenderStyle::Circles`] and [`RenderStyle::BallStick`], or pass `None`
-    /// (the default) for none. It is
-    /// ignored in [`RenderStyle::Wireframe`], and overlays from additional
-    /// renders are never outlined. See [`Outline`] for how it is drawn.
-    ///
-    /// With per-atom styles ([`RenderFrameState::atom_styles`]) the balls,
-    /// spheres and sticks of every atom are outlined whatever the global
-    /// style; lines never are, and a translucent atom's rim fades with it.
-    ///
-    /// Only a uniform and the pipeline choice change, so this is cheap to
-    /// toggle every frame and does not rebuild any geometry.
+    /// Outline the molecule's spheres and sticks, or `None` (the default) for
+    /// no outline. See [`Outline`]. With per-atom styles
+    /// ([`RenderFrameState::atom_styles`]) every ball, sphere and stick is
+    /// outlined, lines never. Cheap to toggle every frame.
     pub fn set_outline(&mut self, outline: Option<Outline>) {
         self.outline = outline;
     }
@@ -582,17 +474,11 @@ impl OffscreenRenderer {
     /// Copy the color target back to the CPU as tightly packed, top-down RGBA8
     /// rows (`width * height * 4` bytes).
     ///
-    /// The bytes are the raw target contents, which are **premultiplied** wherever
-    /// anything translucent was drawn: the pipelines blend with
-    /// [`wgpu::BlendState::ALPHA_BLENDING`], so a fragment of opacity `a` over a
-    /// transparent clear lands as `rgb = a * color`, `alpha = a`. Callers writing
-    /// a PNG have to divide the color through by alpha first — that is what
-    /// [`crate::InteractiveMoleculeViewport::render_image`] does. With an opaque
-    /// background every pixel comes back at `alpha = 1` and the distinction
-    /// disappears.
+    /// Over a transparent background the bytes are **premultiplied** alpha;
+    /// divide by alpha before writing a PNG, as
+    /// [`crate::InteractiveMoleculeViewport::render_image`] does.
     ///
-    /// Blocks until the GPU finishes the copy, so call it for an explicit export
-    /// rather than per frame.
+    /// Blocks until the GPU finishes the copy.
     pub fn read_rgba(&self, render_state: &egui_wgpu::RenderState) -> Result<Vec<u8>, String> {
         let texture = self
             .color_texture
@@ -603,9 +489,7 @@ impl OffscreenRenderer {
             return Err("Color target has zero size".to_string());
         }
 
-        // `copy_texture_to_buffer` requires each row to start on a 256-byte
-        // boundary, so the staging buffer is padded and the rows are compacted
-        // again after mapping.
+        // Rows are padded to the copy alignment, then compacted after mapping.
         let unpadded = width * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let padded = unpadded.div_ceil(align) * align;
@@ -731,33 +615,20 @@ impl OffscreenRenderer {
         let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let render_style = drawn_style(self.preference.render_style());
-        // With per-atom styles every atom and bond half is built by
-        // `PerAtomGeometry` and drawn by `draw_per_atom` instead of the
-        // global style's builders below. Without them nothing on this path
-        // changes.
+        // Per-atom frames are built by `PerAtomGeometry` and drawn by
+        // `draw_per_atom` instead of the global style's builders.
         let per_atom = frame.atom_styles.is_some() && frame.molecule.is_some();
-        // Every style but Wireframe draws one sphere impostor per atom;
-        // BallStick adds one cylinder impostor per bond line. Nothing is
-        // tessellated, so the cost is a few bytes per atom whatever the zoom.
         let use_lines = !per_atom && matches!(render_style, RenderStyle::Wireframe);
         let use_sticks = !per_atom && matches!(render_style, RenderStyle::BallStick);
-        // Per-atom frames draw every sphere exact (ray traced), so that balls,
-        // spheres and the sticks between them meet at their true depths.
         let circles = !per_atom && matches!(render_style, RenderStyle::Circles);
 
-        // Instances don't depend on the camera, so rebuild them only when the
-        // molecule/style/color/positions change — not every frame. The
-        // revision in cache_key catches in-place trajectory updates. Refill
-        // the reusable scratch Vecs (moved out to avoid reallocation) so an
-        // idle 500k-atom view, and equal-size trajectory frames, don't churn.
+        // Instances don't depend on the camera: rebuild them only on a cache miss.
         let cache_key = self.build_geometry_cache_key(frame);
         let cache_miss = self.geometry_cache_key != Some(cache_key);
         let rebuild_spheres = !per_atom && !use_lines && cache_miss;
         let rebuild_sticks = use_sticks && cache_miss;
         let rebuild_lines = use_lines && cache_miss;
         let rebuild_per_atom = per_atom && cache_miss;
-        // Decided here, before `gpu` takes a mutable borrow of `self`. A
-        // per-atom frame sorts its opaque and translucent parts itself.
         let molecule_translucent = !per_atom && self.molecule_translucency(frame);
         let rim = if per_atom {
             // Some atoms may have surfaces whatever the global style is.
@@ -773,8 +644,7 @@ impl OffscreenRenderer {
             self.per_atom
                 .fill(frame, AtomMode::from_render_style(render_style));
         }
-        // The translucent part is re-sorted whenever the view or the
-        // geometry changes; a still frame reuses the last order.
+        // A still frame reuses the last back-to-front order.
         let has_translucent = per_atom && self.per_atom.has_translucent();
         let order_key = (frame.geometry_revision, frame.view_proj.map(f32::to_bits));
         let sort_translucent =
@@ -813,24 +683,10 @@ impl OffscreenRenderer {
             );
         }
 
-        // Rebuild every overlay's CPU geometry into its retained scratch. The
-        // buffers keep their capacity across frames, so a steady overlay costs
-        // no allocation here.
-        //
-        // `additional_batches` is a direct field rather than something reached
-        // through a `&mut self` method on purpose: the render pass below holds
-        // `self.gpu` mutably while still reading `self.preference`, and only
-        // disjoint field borrows make that legal.
         for (index, additional) in self.additional_renders.iter().enumerate() {
             let batch = &mut self.additional_batches[index];
 
-            // An overlay that reports an unchanged revision cannot draw
-            // anything different, so its retained buffers are still correct and
-            // the whole rebuild is skipped. For overlays whose cost scales with
-            // the structure -- an index group covering the system, a surface
-            // point cloud -- this is the difference between milliseconds of CPU
-            // per frame and nothing at all, on every frame where the user is
-            // only moving the camera.
+            // An unchanged revision keeps the retained buffers.
             let revision = additional.revision(frame);
             if batch.built && revision.is_some() && revision == batch.revision {
                 continue;
@@ -861,54 +717,37 @@ impl OffscreenRenderer {
                     }
                 }));
 
-            // Bounds (for frustum culling) and the draw phase in one pass over
-            // the geometry, rather than one pass each.
-            let mut bounds: Option<(Vec3, Vec3)> = None;
-            let mut translucent = false;
-            let mut grow = |point: Vec3| match &mut bounds {
-                None => bounds = Some((point, point)),
-                Some((min, max)) => {
-                    min.x = min.x.min(point.x);
-                    min.y = min.y.min(point.y);
-                    min.z = min.z.min(point.z);
-                    max.x = max.x.max(point.x);
-                    max.y = max.y.max(point.y);
-                    max.z = max.z.max(point.z);
-                }
+            let vertices: &[Vertex] = if Self::additional_vertex_pipeline_draws(batch.pipeline) {
+                &batch.vertices
+            } else {
+                &[]
             };
-            if Self::additional_vertex_pipeline_draws(batch.pipeline) {
-                for vertex in &batch.vertices {
-                    grow(Vec3::new(
-                        vertex.position[0],
-                        vertex.position[1],
-                        vertex.position[2],
-                    ));
-                    translucent |= vertex.color[3] < 1.0;
-                }
-            }
-            for sphere in &batch.scene.sphere_impostors {
-                let center = Vec3::new(sphere.center[0], sphere.center[1], sphere.center[2]);
-                let radius = Vec3::new(sphere.radius, sphere.radius, sphere.radius);
-                grow(center - radius);
-                grow(center + radius);
-                translucent |= sphere.color[3] < 1.0;
-            }
-            for cylinder in &batch.scene.cylinder_impostors {
-                let radius = Vec3::new(cylinder.radius, cylinder.radius, cylinder.radius);
-                for end in [cylinder.start, cylinder.end] {
-                    let end = Vec3::new(end[0], end[1], end[2]);
-                    grow(end - radius);
-                    grow(end + radius);
-                }
-                translucent |= cylinder.color[3] < 1.0;
-            }
+            let spheres = &batch.scene.sphere_impostors;
+            let cylinders = &batch.scene.cylinder_impostors;
+            let vec3 = |p: [f32; 3]| Vec3::new(p[0], p[1], p[2]);
+            let around = move |center: [f32; 3], radius: f32| {
+                let radius = Vec3::new(radius, radius, radius);
+                [vec3(center) - radius, vec3(center) + radius]
+            };
+            let bounds = bounds_of(
+                vertices
+                    .iter()
+                    .map(|v| vec3(v.position))
+                    .chain(spheres.iter().flat_map(|s| around(s.center, s.radius)))
+                    .chain(cylinders.iter().flat_map(|c| {
+                        [c.start, c.end]
+                            .into_iter()
+                            .flat_map(move |end| around(end, c.radius))
+                    })),
+            );
+            let translucent = vertices.iter().any(|v| v.color[3] < 1.0)
+                || spheres.iter().any(|s| s.color[3] < 1.0)
+                || cylinders.iter().any(|c| c.color[3] < 1.0);
             batch.bounds = bounds;
             batch.translucent = translucent;
         }
 
-        // Measured here, before `gpu` takes a mutable borrow of `self`: the
-        // overlay batches above are already rebuilt, and caching the molecule's
-        // half needs `&mut self`.
+        // Needs `&mut self`, so before `gpu` is borrowed.
         let cull_sphere = frame
             .periodic_images
             .filter(|images| images.len() > 1)
@@ -1044,13 +883,7 @@ impl OffscreenRenderer {
             self.geometry_cache_key = Some(cache_key);
         }
 
-        // Upload the overlay batches before the pass opens. `upload_instances`
-        // reuses the existing buffer whenever the new data fits, so a steady
-        // overlay costs one `write_buffer` instead of creating a buffer per
-        // batch per frame from inside the render pass.
         for batch in &mut self.additional_batches {
-            // Only the batches whose CPU geometry actually changed. The rest
-            // still have their previous upload on the GPU.
             if !batch.needs_upload {
                 continue;
             }
@@ -1123,14 +956,8 @@ impl OffscreenRenderer {
             .queue
             .write_buffer(&gpu.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
-        // One aligned uniform slot per periodic image that survives culling. The
-        // geometry is already uploaded and is not touched: a drawn image costs
-        // 16 bytes here and a `set_bind_group` in the pass below.
-        //
-        // Culling matters more than it looks. An off-screen image is not free:
-        // the GPU still runs the vertex shader over every instance before
-        // discarding it at the clip stage, so a 3x3x3 tiling of a large molecule
-        // would shade 27x the geometry however far in the camera is zoomed.
+        // One aligned uniform slot per periodic image that survives frustum
+        // culling; every image replays the same uploaded geometry.
         let image_offsets: Vec<u32> = {
             let translations: Vec<Vec3> = frame
                 .periodic_images
@@ -1206,33 +1033,13 @@ impl OffscreenRenderer {
                 multiview_mask: None,
             });
 
-            // Draw every opaque thing before every translucent thing.
-            //
-            // Both groups depth-*test*, only the opaque group depth-*writes*, so
-            // this is the usual ordering for mixed geometry: the opaque pass
-            // establishes the depth buffer, then translucent fragments are
-            // correctly hidden where opaque geometry is in front of them and
-            // blended over it where they are in front.
-            //
-            // Drawing in registration order instead let an opaque batch that
-            // came later overwrite translucent geometry sitting *in front* of it,
-            // because the translucent draw had written no depth to reject it —
-            // a faded molecule in front of an opaque NDX group simply vanished.
-            //
-            // Translucent-vs-translucent is still draw-order dependent; this
-            // renderer does no depth sorting and no order-independent
-            // transparency.
-            // Every pipeline in this pass reads the same uniforms at group 0, so
-            // bind once up front. It has to be outside the phase loop below:
-            // when the molecule is translucent the opaque phase skips its draw
-            // block entirely, and binding in there left the opaque additional
-            // batches with no bind group at all (a wgpu validation failure).
+            // Every opaque draw (depth write) before every translucent one
+            // (depth test only). Translucent draws are not sorted among
+            // themselves, except per-atom geometry.
             pass.set_bind_group(0, &gpu.uniform_bind_group, &[]);
 
-            // Overlay spheres share the molecule's sphere pipeline: the
-            // `Circles` approximation while the molecule is drawn that way (so
-            // a highlight and its atom keep one depth mapping), the exact
-            // ray-traced spheres otherwise.
+            // Overlay spheres use the molecule's sphere pipeline, so a
+            // highlight and its atom share one depth mapping.
             let overlay_spheres = |depth_write: bool| {
                 if circles {
                     gpu.circles_pipeline.get(depth_write)
@@ -1241,11 +1048,8 @@ impl OffscreenRenderer {
                 }
             };
 
-            // Periodic images replay the identical draws with a different
-            // translation, selected by the dynamic offset into the image
-            // uniform. The image loop sits *inside* the phase loop so the
-            // opaque-before-translucent ordering still holds across the whole
-            // tiling rather than only within one image.
+            // Images inside phases, so opaque-before-translucent holds across
+            // the whole tiling.
             for translucent_phase in [false, true] {
                 for &image_offset in &image_offsets {
                     pass.set_bind_group(1, &gpu.image_bind_group, &[image_offset]);
@@ -1261,9 +1065,6 @@ impl OffscreenRenderer {
                         let depth_write = !molecule_translucent;
 
                         if use_lines {
-                            // Two instanced draws, no baked vertices: four vertices
-                            // per bond (its two half-coloured halves) and six per
-                            // atom that no visible bond reaches.
                             if gpu.bond_line_count > 0 {
                                 if let Some(buffer) = &gpu.bond_line_buffer {
                                     pass.set_pipeline(gpu.bond_line_pipeline.get(depth_write));
@@ -1279,9 +1080,8 @@ impl OffscreenRenderer {
                                 }
                             }
                         } else {
-                            // Sticks first, then the balls: the order the old mesh
-                            // baked them in, which is what a translucent molecule
-                            // (drawn without depth writes) blends by.
+                            // Sticks before balls: a translucent molecule
+                            // blends in this order.
                             if use_sticks && gpu.stick_instance_count > 0 {
                                 if let Some(buffer) = &gpu.stick_instance_buffer {
                                     let sticks = if rim {
@@ -1372,8 +1172,6 @@ impl OffscreenRenderer {
 
         render_state.queue.submit(std::iter::once(encoder.finish()));
 
-        // Return the scratch buffers (with their grown capacity) so the next
-        // frame refills them without reallocating.
         self.scratch_circle_instances = circle_scratch;
         self.scratch_stick_instances = stick_scratch;
         self.scratch_atom_colors = color_scratch;
@@ -1383,11 +1181,8 @@ impl OffscreenRenderer {
         Ok(())
     }
 
-    /// Draw a per-atom frame's molecule: in the opaque phase every opaque
-    /// line, cross, stick and sphere, writing depth; in the translucent phase
-    /// the translucent ones back to front (`runs`, see [`TranslucentOrder`]),
-    /// depth-tested but writing no depth, so everything behind them shows
-    /// through. Spheres are always the exact ray-traced impostors.
+    /// Draw a per-atom frame's molecule: the opaque part writing depth, or the
+    /// translucent part back to front (`runs`) without depth writes.
     fn draw_per_atom(
         pass: &mut wgpu::RenderPass<'_>,
         gpu: &GpuResources,
@@ -1488,9 +1283,7 @@ impl OffscreenRenderer {
         self.render_frame_with_state(render_state, &frame)
     }
 
-    /// Always `false`: there is no LOD left to act on a submitted distance, so
-    /// a caller that asks before computing one (as it should) skips the
-    /// O(atoms) `Molecule::center()` it would cost.
+    /// Always `false`.
     #[deprecated(note = "atoms and bonds are ray-traced impostors; there is no mesh LOD")]
     pub fn lod_enabled(&self) -> bool {
         false
@@ -1500,8 +1293,7 @@ impl OffscreenRenderer {
     #[deprecated(note = "atoms and bonds are ray-traced impostors; there is no mesh LOD")]
     pub fn submit_lod_distance(&self, _distance: f32) {}
 
-    /// Does nothing: nothing changes the (absent) mesh resolution behind the
-    /// caller's back any more, so an export has nothing to lock.
+    /// Does nothing.
     #[deprecated(note = "atoms and bonds are ray-traced impostors; there is no mesh LOD")]
     pub fn set_lod_locked(&mut self, _locked: bool) {}
 
@@ -1526,8 +1318,7 @@ impl OffscreenRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            // COPY_SRC so `read_rgba` can pull the frame back to the CPU for
-            // image export. Without it the copy fails wgpu validation.
+            // COPY_SRC for `read_rgba`.
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
@@ -1572,15 +1363,8 @@ impl OffscreenRenderer {
         self.depth_texture = Some(depth_texture);
     }
 
-    /// Fill the `Wireframe` style's two instance arrays: one per bond, and one
-    /// per atom that no visible bond reaches.
-    ///
-    /// This replaces a CPU bake of world-space line vertices. That bake cost 6
-    /// vertices (240 bytes) per *atom* for a fixed-size cross plus 2 per bond,
-    /// and at MD scale the crosses were ~82% of every line drawn — invisible at
-    /// any zoom that fits the system on screen. Here a bonded atom emits
-    /// nothing of its own, and a bond is 32 bytes that the shader expands into
-    /// its two half-coloured halves.
+    /// Fill the `Wireframe` instances: one per bond, and a cross per atom that
+    /// no visible bond reaches.
     fn fill_line_instances(
         bonds_out: &mut Vec<BondLineInstance>,
         crosses_out: &mut Vec<AtomCrossInstance>,
@@ -1617,12 +1401,8 @@ impl OffscreenRenderer {
             let Some((a, b)) = mol.bond_endpoints(bond) else {
                 continue;
             };
-            // Marked only for bonds that are actually drawn, and marked even
-            // once the instance budget is spent. An atom whose bonds were all
-            // hidden has nothing drawn for it and should take a cross, or it
-            // would be shown and yet invisible; an atom whose bonds were
-            // dropped for want of room already has geometry nearby, so it
-            // should not sprout one.
+            // Marked even past the instance budget: only an atom whose bonds
+            // are all hidden takes a cross.
             bonded[index_a] = true;
             bonded[index_b] = true;
             if bonds_out.len() >= MAX_LINE_INSTANCES {
@@ -1653,9 +1433,8 @@ impl OffscreenRenderer {
         }
     }
 
-    /// Fill `out` with one sphere-impostor instance per visible atom, at the
-    /// radius the active style draws its atoms with. `render_style` is the
-    /// [`drawn_style`]. `out`'s capacity is reused across frames.
+    /// Fill `out` with one sphere impostor per visible atom, at the radius
+    /// `render_style` draws atoms with.
     #[allow(deprecated)]
     fn fill_impostor_instances(
         out: &mut Vec<CircleInstance>,
@@ -1690,16 +1469,8 @@ impl OffscreenRenderer {
         }
     }
 
-    /// A sphere containing everything one image draws: the molecule's atoms and
-    /// every overlay's geometry.
-    ///
-    /// Overlays have to be in it — a simulation box reaches the cell corners,
-    /// well past the atoms — or an image whose box edge is on screen while its
-    /// atoms are not would be culled and the tiling would come apart at the
-    /// edges of the view.
-    ///
-    /// The molecule half is cached against the geometry revision: it is
-    /// O(atoms), and this runs every frame.
+    /// A sphere containing everything one image draws, overlays included
+    /// (a simulation cell reaches past the atoms).
     fn frame_bounding_sphere(&mut self, frame: &RenderFrameState<'_>) -> Option<(Vec3, f32)> {
         let molecule_bounds = match self.molecule_bounds {
             Some((revision, center, radius)) if revision == frame.geometry_revision => {
@@ -1713,8 +1484,6 @@ impl OffscreenRenderer {
             }
         };
 
-        // Grow it to cover the overlays. They are rebuilt every frame, so their
-        // bounds are current by construction.
         crate::renderer::merge_spheres(molecule_bounds, self.overlay_bounding_sphere())
     }
 
@@ -1734,13 +1503,8 @@ impl OffscreenRenderer {
         sphere
     }
 
-    /// Whether the molecule belongs in the translucent phase, memoized against
-    /// the frame's geometry revision.
-    ///
-    /// A faded molecule must not stamp the depth buffer, or the atoms behind it
-    /// (and any additional render drawn later in this pass) stay depth-culled
-    /// no matter how low the alpha goes. Per-atom colors carry their own alpha,
-    /// so they have to be checked too -- which is the O(atoms) part.
+    /// Whether the molecule draws in the translucent phase (no depth writes),
+    /// memoized against the geometry revision.
     fn molecule_translucency(&mut self, frame: &RenderFrameState<'_>) -> bool {
         if let Some((revision, translucent)) = self.translucent_cache {
             if revision == frame.geometry_revision {
@@ -1766,10 +1530,9 @@ impl OffscreenRenderer {
     }
 }
 
-/// The eye: the world point whose clip `x`, `y` and `w` are all zero, i.e. the
-/// centre of projection of `view_proj` (column-major). Solved in `f64` so a
-/// far camera keeps its precision. `None` for a projection without a finite
-/// centre (orthographic) or a degenerate matrix.
+/// The centre of projection of `view_proj` (column-major): the world point
+/// whose clip `x`, `y` and `w` are zero. `None` for an orthographic or
+/// degenerate matrix.
 pub(crate) fn eye_from_view_proj(m: &[f32; 16]) -> Option<Vec3> {
     let row = |r: usize| {
         [
@@ -1814,10 +1577,8 @@ fn transform_point(m: &[f32; 16], p: Vec3) -> [f32; 4] {
     [row(0), row(1), row(2), row(3)]
 }
 
-/// Pixels a world length spans, per unit of clip `w`, along the target's
-/// height: a length `L` at clip depth `w` covers `L * pixels_per_unit / w`
-/// pixels. Read off the matrix itself, so a cropped export projection is
-/// measured correctly.
+/// Pixels a world length spans per unit of clip `w`: a length `L` at clip
+/// depth `w` covers `L * pixels_per_unit / w` pixels.
 fn pixels_per_unit(m: &[f32; 16], height: f32) -> f32 {
     let y = [m[1], m[5], m[9]];
     0.5 * height * (y[0] * y[0] + y[1] * y[1] + y[2] * y[2]).sqrt()
@@ -1842,11 +1603,8 @@ pub(crate) fn bounds_of(points: impl Iterator<Item = Vec3>) -> Option<(Vec3, Vec
     bounds
 }
 
-/// Bake a [`Scene`]'s entities into world-space triangles, appending to `out`.
-///
-/// Stops early once `max_vertices` is reached rather than growing without
-/// bound; the caller clears `out` first, so its capacity is reused frame to
-/// frame.
+/// Bake a [`Scene`]'s entities into world-space triangles, appending to `out`
+/// up to `max_vertices`.
 fn append_scene_triangles(scene: &Scene, out: &mut Vec<Vertex>, max_vertices: usize) {
     for entity in &scene.entities {
         let Some(mesh) = scene.meshes.get(entity.mesh) else {
@@ -1858,8 +1616,6 @@ fn append_scene_triangles(scene: &Scene, out: &mut Vec<Vertex>, max_vertices: us
                 .scale_partial
                 .unwrap_or(Vec3::new(entity.scale, entity.scale, entity.scale));
         let inv_scale = inverse_scale(scale);
-        // Fold the entity's opacity into the color's alpha channel so both
-        // per-color alpha and the entity-wide opacity affect blending.
         let color = [
             entity.color.0,
             entity.color.1,
@@ -1898,12 +1654,7 @@ impl Default for OffscreenRenderer {
     }
 }
 
-/// Lateral offsets of the parallel sticks drawn for a bond of the given order.
-///
-/// Fixed-size and `Copy`: this is called once per bond on every geometry
-/// rebuild, and on a fully-bonded system a `Vec` here meant one heap allocation
-/// per bond per frame of trajectory playback. Orders past `MAX_BOND_LINES` are
-/// drawn as that many sticks, which is already more than a chemical bond has.
+/// Orders past this are drawn as this many parallel sticks.
 const MAX_BOND_LINES: usize = 6;
 
 #[derive(Clone, Copy)]
@@ -1920,6 +1671,7 @@ impl IntoIterator for BondLineOffsets {
     }
 }
 
+/// Lateral offsets of the parallel sticks drawn for a bond of `order`.
 fn bond_line_offsets(order: usize) -> BondLineOffsets {
     const DEFAULT_BOND_SPACING: f32 = 0.01;
     let count = order.clamp(1, MAX_BOND_LINES);
@@ -1941,11 +1693,8 @@ fn bond_line_offsets(order: usize) -> BondLineOffsets {
     }
 }
 
-/// Componentwise reciprocal of a scale, with zero components mapped to zero.
-///
-/// Normals transform by the inverse transpose of the model matrix. For a
-/// scale-then-rotate transform that reduces to scaling the normal by the
-/// reciprocal and then applying the same rotation.
+/// Componentwise reciprocal of a scale, with zero components mapped to zero
+/// (normals scale by the reciprocal).
 #[inline]
 fn inverse_scale(scale: Vec3) -> Vec3 {
     let safe = |v: f32| if v.abs() > 1e-6 { 1.0 / v } else { 0.0 };
@@ -1953,10 +1702,6 @@ fn inverse_scale(scale: Vec3) -> Vec3 {
 }
 
 /// Place one overlay mesh vertex in world space.
-///
-/// The normal gets the inverse-scale correction: a mesh placed with an
-/// extremely non-uniform `scale_partial` (an arbitrary user mesh stretched
-/// along one axis) would otherwise be lit as though it were unscaled.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn transform_vertex(
@@ -2110,9 +1855,7 @@ mod tests {
         }
     }
 
-    /// Every surface style is outlined by its impostors' rim; only Wireframe,
-    /// which has no surfaces, is not. The withdrawn BallOnly is drawn as
-    /// Circles, so it is outlined as Circles.
+    /// Every style but Wireframe is outlined; BallOnly as Circles.
     #[test]
     #[allow(deprecated)]
     fn every_surface_style_gets_the_impostor_rim() {
@@ -2123,8 +1866,6 @@ mod tests {
         assert!(!outline_rim(outline, RenderStyle::Wireframe));
     }
 
-    /// BallOnly is withdrawn: it draws Circles' instances, at Circles' radii
-    /// (per-atom overrides included), and shares Circles' cached upload.
     #[test]
     #[allow(deprecated)]
     fn ball_only_is_drawn_exactly_as_circles() {
@@ -2184,10 +1925,6 @@ mod tests {
         }
     }
 
-    /// The mesh styles' old inverted hull needed the molecule's depth and was
-    /// dropped for a translucent molecule and for BallStick's low (line)
-    /// mode. The rim is per fragment, so neither switches it off any more:
-    /// the outline a user set is the outline they get.
     #[test]
     fn neither_translucency_nor_low_mode_drops_the_rim() {
         #![allow(deprecated)]
@@ -2213,9 +1950,6 @@ mod tests {
         );
     }
 
-    /// `outline_px` took over the old padding slot, so the fields before it
-    /// keep their offsets; the outline colour and then the eye are 16-byte
-    /// aligned tails.
     #[test]
     fn uniforms_layout_keeps_existing_offsets() {
         assert_eq!(std::mem::offset_of!(Uniforms, focal), 72);
@@ -2228,8 +1962,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Uniforms>(), 176);
     }
 
-    /// The cylinder instance is what `IMPOSTOR_SHADER` reads at fixed byte
-    /// offsets.
+    /// `IMPOSTOR_SHADER` reads these fixed byte offsets.
     #[test]
     fn cylinder_instance_layout_matches_the_shader_attributes() {
         assert_eq!(std::mem::offset_of!(CylinderInstance, radius), 12);
@@ -2240,9 +1973,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<CylinderInstance>(), 40);
     }
 
-    /// The eye recovered from the matrix is where the camera is, also through
-    /// an export's crop matrix (which rescales clip x/y but keeps the centre
-    /// of projection).
+    /// Also through an export's crop matrix.
     #[test]
     fn the_eye_is_recovered_from_the_view_projection() {
         use crate::{Camera, OrbitalCamera};
@@ -2285,9 +2016,6 @@ mod tests {
         assert_eq!(crosses[0].center, [5.0, 0.0, 0.0]);
     }
 
-    /// The whole point of the instanced rewrite: a fully bonded system draws no
-    /// per-atom geometry at all, where the baked path spent 6 vertices on every
-    /// atom regardless.
     #[test]
     fn a_fully_bonded_molecule_draws_no_crosses() {
         let molecule = Molecule::from_atoms_bonds(
@@ -2322,9 +2050,6 @@ mod tests {
         );
     }
 
-    /// Hiding one endpoint hides the bond, which leaves the other endpoint with
-    /// nothing drawn for it — so it becomes an isolated atom and takes a cross.
-    /// Without that it would be shown and yet invisible.
     #[test]
     fn hiding_a_bond_endpoint_leaves_the_other_end_marked() {
         let molecule = chain_with_loner();
@@ -2367,9 +2092,6 @@ mod tests {
         assert_eq!(key_for(&renderer, &viewer), key_for(&renderer, &viewer));
     }
 
-    /// The regression this whole key exists for: `set_molecule` writes into the
-    /// viewer's existing `Option<Molecule>` slot, so a pointer-based key saw two
-    /// different molecules as identical and left the first one on screen.
     #[test]
     fn replacing_the_molecule_invalidates_the_key() {
         let renderer = OffscreenRenderer::new();
@@ -2382,8 +2104,7 @@ mod tests {
         let second = key_for(&renderer, &viewer);
         assert_ne!(first, second);
 
-        // Even an identical replacement must invalidate: the caller asked for a
-        // new molecule, and the renderer cannot cheaply prove it is the same.
+        // Even an identical replacement.
         viewer.set_molecule(molecule_with(5));
         assert_ne!(second, key_for(&renderer, &viewer));
     }
@@ -2432,10 +2153,6 @@ mod tests {
         assert_changed(&viewer, "an explicit mark_changed");
     }
 
-    /// The style picks what is built, so it is part of the key. The mesh
-    /// resolution used to be too (the LOD worker changed it mid-render); it
-    /// no longer shapes any geometry, so setting it must not throw away a
-    /// valid upload.
     #[test]
     fn style_invalidates_the_key_and_mesh_resolution_does_not() {
         #![allow(deprecated)]
@@ -2457,9 +2174,6 @@ mod tests {
         assert_ne!(base, key_for(&renderer, &viewer));
     }
 
-    /// The deprecated mesh/LOD accessors keep compiling callers working: they
-    /// report back what was set, never ask for a distance, and draw nothing
-    /// differently.
     #[test]
     fn deprecated_mesh_and_lod_api_round_trips_and_is_inert() {
         #![allow(deprecated)]
@@ -2493,10 +2207,6 @@ mod tests {
         );
     }
 
-    /// Normals transform by the inverse transpose of the model matrix, so a
-    /// non-uniform scale must scale the normal by the *reciprocal*. Overlay
-    /// geometry used to skip that correction while the molecule path applied it,
-    /// and an arbitrary user mesh may be placed with any `scale_partial`.
     #[test]
     fn non_uniform_scale_corrects_the_normal() {
         use crate::scene_types::{Entity, Mesh, Vertex as SceneVertex};
@@ -2580,8 +2290,6 @@ mod tests {
         );
     }
 
-    /// The scratch is reused across frames, so `clear` has to keep the storage
-    /// it grew -- otherwise the retained batch buys nothing.
     #[test]
     fn clearing_a_scene_keeps_its_capacity() {
         let mut scene = Scene::default();
@@ -2599,15 +2307,10 @@ mod tests {
         assert!(scene.meshes.is_empty());
         assert_eq!(scene.meshes.capacity(), capacity);
 
-        // Indices were invalidated by the clear, so the memo must not hand back
-        // a stale one.
+        // The memo must not hand back an index from before the clear.
         assert_eq!(scene.unit_cylinder_mesh(10), 0);
     }
 
-    /// The whole point of the revision hook: an overlay that reports an
-    /// unchanged value must not have `update_scene` called again. Without this,
-    /// an index group covering a large system re-derives its geometry on every
-    /// frame the user merely orbits the camera.
     #[test]
     fn an_unchanged_overlay_is_not_rebuilt() {
         use crate::additional_render::AdditionalRender;
@@ -2679,9 +2382,7 @@ mod tests {
         );
     }
 
-    /// The revision has to cover every input `update_scene` can read, not just
-    /// the overlay's own state -- an overlay that follows atom positions would
-    /// otherwise freeze during trajectory playback.
+    /// The revision covers every input `update_scene` can read.
     #[test]
     fn the_overlay_revision_tracks_the_molecule_and_the_render_settings() {
         use crate::render_state::{new_shared_states, set_state_by_type};
@@ -2731,8 +2432,6 @@ mod tests {
         assert_ne!(base, build(1, RenderStyle::BallStick, 16, true), "low mode");
     }
 
-    /// An overlay with no state stored cannot be cached, and must fall back to
-    /// rebuilding rather than to a constant.
     #[test]
     fn an_absent_state_reports_no_revision() {
         use crate::render_state::new_shared_states;
@@ -2760,8 +2459,7 @@ mod tests {
         assert_eq!(frame.overlay_revision::<NeverSet>(), None);
     }
 
-    /// A frame assembled by hand, without `with_geometry_revision`, must never
-    /// hit the cache -- the renderer has no way to know whether it is stale.
+    /// A frame without `with_geometry_revision` never hits the cache.
     #[test]
     fn a_frame_without_a_declared_revision_never_caches() {
         let renderer = OffscreenRenderer::new();
