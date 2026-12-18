@@ -1,4 +1,5 @@
-use crate::atom_radii::{ball_stick_radius, default_ball_stick_bond_radius};
+use crate::atom_radii::{ball_stick_radius, default_ball_stick_bond_radius, vdw_radius};
+use crate::atom_style::{AtomMode, AtomStyle};
 use crate::molecule::{Atom, Molecule};
 use crate::periodic::PeriodicImages;
 use crate::spatial_grid::SpatialGrid;
@@ -57,6 +58,9 @@ pub struct MoleculeViewer {
     /// Optional per-atom RGBA color override (atom order). When `Some`, each
     /// entry replaces `color_fn`'s result for that atom; `None` uses `color_fn`.
     pub atom_colors: Option<Vec<[f32; 4]>>,
+    /// Optional per-atom drawing mode and opacity (atom order). See
+    /// [`MoleculeViewer::set_atom_styles`].
+    pub atom_styles: Option<Vec<AtomStyle>>,
     /// Optional per-atom visibility mask (atom order). See
     /// [`MoleculeViewer::set_visible_atoms`].
     visible_atoms: Option<Vec<bool>>,
@@ -89,6 +93,7 @@ impl MoleculeViewer {
             molecule_opacity: 1.0,
             atom_radii: None,
             atom_colors: None,
+            atom_styles: None,
             visible_atoms: None,
             visible_count: None,
             periodic_images: None,
@@ -106,6 +111,7 @@ impl MoleculeViewer {
             molecule_opacity: 1.0,
             atom_radii: None,
             atom_colors: None,
+            atom_styles: None,
             visible_atoms: None,
             visible_count: None,
             periodic_images: None,
@@ -164,6 +170,40 @@ impl MoleculeViewer {
     pub fn set_atom_colors(&mut self, colors: Option<Vec<[f32; 4]>>) {
         self.atom_colors = colors;
         self.bump_revision();
+    }
+
+    /// Set (or clear) the per-atom drawing mode and opacity (see
+    /// [`crate::atom_style`]).
+    ///
+    /// `None` (the default) draws every atom in the renderer's global style,
+    /// exactly as without this list, and costs nothing per frame. With a
+    /// list, atom `i` is drawn in `styles[i].mode` and faded by
+    /// `styles[i].opacity`; each bond half follows the atom at its end.
+    /// Atoms past the end of the list are drawn in the global style, opaque.
+    /// An atom of opacity `0` is not drawn and cannot be picked.
+    ///
+    /// Indices never renumber, as with [`Self::set_visible_atoms`].
+    pub fn set_atom_styles(&mut self, styles: Option<Vec<AtomStyle>>) {
+        self.atom_styles = styles;
+        self.bump_revision();
+    }
+
+    /// The current per-atom styles, or `None` when every atom is drawn in the
+    /// global style.
+    pub fn atom_styles(&self) -> Option<&[AtomStyle]> {
+        self.atom_styles.as_deref()
+    }
+
+    /// Whether picking may hit atom `index`: drawn, and not faded out
+    /// completely by its style.
+    #[inline]
+    fn is_atom_pickable(&self, index: usize) -> bool {
+        self.is_atom_visible(index)
+            && self
+                .atom_styles
+                .as_deref()
+                .and_then(|styles| styles.get(index))
+                .is_none_or(|style| style.clamped_opacity() > 0.0)
     }
 
     /// Hide part of the molecule without rebuilding it.
@@ -372,13 +412,13 @@ impl MoleculeViewer {
                     // Hidden atoms are not drawn, so they must not be clickable
                     // either -- otherwise clicking through a hidden shell
                     // selects something the user cannot see.
-                    if !self.is_atom_visible(i) {
+                    if !self.is_atom_pickable(i) {
                         continue;
                     }
                     let Some(atom) = mol.atoms.get(i) else {
                         continue;
                     };
-                    let radius = ball_stick_radius(&atom.element, false);
+                    let radius = self.pick_radius(i, atom);
                     if let Some(t) =
                         Self::ray_sphere_intersect(ray_origin, ray_dir, atom.position, radius)
                     {
@@ -405,6 +445,10 @@ impl MoleculeViewer {
             for (i, bond) in mol.bonds.iter().enumerate() {
                 let (index_a, index_b) = bond.endpoints();
                 if !self.is_atom_visible(index_a) || !self.is_atom_visible(index_b) {
+                    continue;
+                }
+                // Both halves faded out: nothing of the bond is drawn.
+                if !self.is_atom_pickable(index_a) && !self.is_atom_pickable(index_b) {
                     continue;
                 }
                 let Some((p1, p2)) = mol.bond_endpoints(bond) else {
@@ -446,7 +490,8 @@ impl MoleculeViewer {
             .unwrap_or(&[]);
         let radii: Vec<f32> = atoms
             .iter()
-            .map(|atom| ball_stick_radius(&atom.element, false))
+            .enumerate()
+            .map(|(index, atom)| self.pick_radius(index, atom))
             .collect();
         // A cell no smaller than the largest sphere keeps the per-atom cell
         // fan-out at build time down to a handful.
@@ -459,6 +504,28 @@ impl MoleculeViewer {
             *cache = Some((revision, Arc::clone(&grid)));
         }
         grid
+    }
+
+    /// The radius picking tests atom `index` against: the ball-and-stick
+    /// radius, as always without per-atom styles. With them, a `Spheres` atom
+    /// is picked over the sphere it is drawn as (its per-atom radius, else
+    /// half its van der Waals radius) and a `BallStick` atom over its ball
+    /// (its per-atom radius, else the ball-and-stick radius).
+    fn pick_radius(&self, index: usize, atom: &Atom) -> f32 {
+        let default = || ball_stick_radius(&atom.element, false);
+        let Some(styles) = self.atom_styles.as_deref() else {
+            return default();
+        };
+        let custom = self
+            .atom_radii
+            .as_deref()
+            .and_then(|radii| radii.get(index).copied())
+            .filter(|r| r.is_finite() && *r > 0.0);
+        match styles.get(index).map(|style| style.mode) {
+            Some(AtomMode::Spheres) => custom.unwrap_or_else(|| 0.5 * vdw_radius(&atom.element)),
+            Some(AtomMode::BallStick) => custom.unwrap_or_else(default),
+            Some(AtomMode::Wireframe) | None => default(),
+        }
     }
 
     /// Whether the ray passes within `radius` of `center` at a non-negative

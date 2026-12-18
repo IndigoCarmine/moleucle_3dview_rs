@@ -65,6 +65,7 @@ pub const NM_TO_ANGSTROM: f32 = 10.0;
 
 pub mod additional_render;
 pub mod atom_radii;
+pub mod atom_style;
 pub mod camera;
 pub mod frame_state;
 mod frustum;
@@ -86,6 +87,7 @@ pub mod viewport;
 
 pub use additional_render::{AdditionalRender, GpuPipeline};
 pub use atom_radii::{ball_stick_radius, default_ball_stick_bond_radius, vdw_radius};
+pub use atom_style::{AtomMode, AtomStyle};
 pub use camera::{Camera, FlyCamera, OrbitalCamera};
 pub use frame_state::{RenderFrameState, DEFAULT_CLEAR_COLOR};
 pub use look::{Look, Material, Theme};

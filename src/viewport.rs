@@ -658,6 +658,13 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
         self.viewer.set_atom_colors(colors);
     }
 
+    /// Draw each atom in its own mode and opacity, or pass `None` (the
+    /// default) to draw every atom in the renderer's style. See
+    /// [`MoleculeViewer::set_atom_styles`] and [`crate::atom_style`].
+    pub fn set_atom_styles(&mut self, styles: Option<Vec<crate::AtomStyle>>) {
+        self.viewer.set_atom_styles(styles);
+    }
+
     pub fn free_egui_texture(&mut self, render_state: &egui_wgpu::RenderState) {
         self.offscreen.free_egui_texture(render_state);
     }
@@ -768,6 +775,7 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
             self.viewer.atom_radii.as_deref(),
             self.viewer.atom_colors.as_deref(),
         )
+        .with_atom_styles(self.viewer.atom_styles())
         .with_clear_color(request.clear_color);
 
         let render_result = self
@@ -852,7 +860,8 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
         .with_atom_attrs(
             self.viewer.atom_radii.as_deref(),
             self.viewer.atom_colors.as_deref(),
-        );
+        )
+        .with_atom_styles(self.viewer.atom_styles());
 
         self.offscreen
             .render_frame_with_state(render_state, &frame)?;
