@@ -11,23 +11,16 @@ use eframe::egui::{self, Key, PointerButton, Sense, ViewportCommand};
 use lin_alg::f32::{Mat4, Vec3};
 
 /// Something the user did to the view, drained by the host with
-/// [`InteractiveMoleculeViewport::take_events`].
-///
-/// Only edges are events. Hovering is a *level* — "which atom is under the
-/// pointer right now" — and is read with
-/// [`InteractiveMoleculeViewport::hovered_atom`] instead, so a host cannot end
-/// up showing a stale hover just because nothing new happened.
+/// [`InteractiveMoleculeViewport::take_events`]. Hovering is state, read with
+/// [`InteractiveMoleculeViewport::hovered_atom`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewPortEvent {
     /// The atom was clicked. Every click is queued, in order.
     Clicked { atom: usize },
 }
 
-/// What to render for an off-screen image export.
-///
-/// The scene, camera and every registered [`crate::AdditionalRender`] are taken
-/// as they currently are, so the export matches the interactive view; only the
-/// framing, size and background change.
+/// What to render for an off-screen image export: the current view, with its
+/// own framing, size and background.
 #[derive(Clone, Copy, Debug)]
 pub struct ImageExportRequest {
     /// Output size in pixels, before supersampling.
@@ -37,26 +30,20 @@ pub struct ImageExportRequest {
     /// normalised `0.0..=1.0` coordinates with **y pointing down**, matching
     /// egui's screen rects. `None` frames the whole view.
     ///
-    /// The region's *pixel* aspect (measured against the on-screen viewport size,
-    /// see [`InteractiveMoleculeViewport::viewport_size`]) should equal
-    /// `width / height`, otherwise the result is stretched — the crop only
-    /// re-frames the existing projection, it does not re-fit it.
+    /// The region's pixel aspect (against
+    /// [`InteractiveMoleculeViewport::viewport_size`]) should equal
+    /// `width / height`, or the result is stretched.
     pub region: Option<[f32; 4]>,
     /// Straight-alpha RGBA background. `[_, _, _, 0.0]` exports a transparent
     /// background.
     pub clear_color: [f32; 4],
-    /// Render at this multiple of the requested size and box-filter down. The
-    /// pipelines are single-sampled (no MSAA), so this is the only antialiasing
-    /// available. `1` disables it; the factor is reduced automatically when the
-    /// scaled size would exceed the device's maximum texture dimension.
+    /// Render at this multiple of the requested size and box-filter down (the
+    /// only antialiasing). `1` disables it; it is reduced to fit the device's
+    /// maximum texture dimension.
     pub supersample: u32,
     /// Sphere/cylinder mesh resolution to force for this render, or `None` to
-    /// reuse whatever the interactive view is on. The previous value is
-    /// restored afterwards.
-    ///
-    /// Only renderers that tessellate care. [`OffscreenRenderer`] draws every
-    /// atom and bond as an exact ray-traced impostor and ignores it: an export
-    /// is never faceted, at any size.
+    /// keep the current one. Ignored by [`OffscreenRenderer`], which does not
+    /// tessellate.
     pub mesh_resolution: Option<usize>,
 }
 
@@ -81,13 +68,9 @@ pub struct ExportedImage {
     pub rgba: Vec<u8>,
 }
 
-/// Clip-space matrix that re-frames `region` to fill the whole viewport.
-///
-/// A sub-rectangle can be mapped by an affine transform on NDC, and an affine
-/// NDC transform is a clip-space one because `ndc = clip.xy / clip.w`: writing
-/// `clip'.x = sx * clip.x + ox * clip.w` (with `w` untouched) yields
-/// `ndc'.x = sx * ndc.x + ox`. That works for perspective and orthographic
-/// projections alike, so nothing here needs to know which one is in use.
+/// Clip-space matrix that re-frames `region` to fill the whole viewport:
+/// `clip'.x = sx * clip.x + ox * clip.w` gives `ndc'.x = sx * ndc.x + ox` for
+/// any projection.
 fn region_crop_matrix(region: [f32; 4]) -> Mat4 {
     let [x0, y0, x1, y1] = region;
     // Screen-normalised (y down) to NDC (y up): nx = 2x - 1, ny = 1 - 2y.
@@ -108,16 +91,10 @@ fn region_crop_matrix(region: [f32; 4]) -> Mat4 {
     ])
 }
 
-/// How much larger the molecule is, in render-target pixels, in an export
-/// rendered `render_h` pixels tall than in the on-screen view `screen_h` pixels
-/// tall — the factor a pixel-width [`Outline`] (the `Circles` rim and the mesh
-/// styles' hull alike) has to grow by to look the same.
-///
-/// On-screen sizes scale with the projection's y axis, which the export shares
-/// with the screen except for the crop to `region`: framing `region` magnifies
-/// by `1 / (y1 - y0)` on top of the size change. With no on-screen view yet
-/// (`screen_h == 0`) only the supersampling `factor` is compensated, so the
-/// box filter does not thin the rim.
+/// The factor a pixel-width [`Outline`] grows by in an export `render_h`
+/// pixels tall (cropped to `region`) over the on-screen view `screen_h`
+/// pixels tall. With no on-screen view yet only the supersampling `factor`
+/// counts.
 fn export_outline_scale(
     render_h: u32,
     factor: u32,
@@ -135,14 +112,8 @@ fn export_outline_scale(
     render_h as f32 / shown_h
 }
 
-/// Box-filter `src` down by `factor` in both axes, staying in premultiplied
-/// alpha.
-///
-/// The color target is already premultiplied (see [`unpremultiply`]), and a plain
-/// linear average of premultiplied values is the correct filter — that is exactly
-/// why compositing pipelines keep premultiplied intermediates. Averaging straight
-/// alpha instead would pull each partially covered pixel's RGB toward the
-/// background, which reads as a dark halo around the molecule.
+/// Box-filter `src` down by `factor` in both axes, in premultiplied alpha
+/// (averaging straight alpha would leave a dark halo).
 fn box_filter_premultiplied(
     src: &[u8],
     width: u32,
@@ -178,18 +149,8 @@ fn box_filter_premultiplied(
     (out_w, out_h, out)
 }
 
-/// Convert premultiplied RGBA in place to the straight alpha PNG and image
-/// editors expect.
-///
-/// The pipelines blend with [`wgpu::BlendState::ALPHA_BLENDING`], whose color
-/// factors are `SrcAlpha`/`OneMinusSrcAlpha` while its alpha factors are
-/// `One`/`OneMinusSrcAlpha`. Drawing a fragment of opacity `a` onto a target
-/// cleared to `(0, 0, 0, 0)` therefore leaves `rgb = a * color` with `alpha = a`
-/// — premultiplied. Writing that out as-is would darken anything translucent, so
-/// a molecule faded to 50% would export at half brightness.
-///
-/// With an opaque background every pixel ends up at `alpha = 1` and this is a
-/// no-op, so it is always safe to apply.
+/// Convert premultiplied RGBA (what the target holds over a transparent
+/// clear) in place to straight alpha. A no-op on opaque pixels.
 fn unpremultiply(rgba: &mut [u8]) {
     for px in rgba.as_chunks_mut::<4>().0 {
         let a = px[3];
@@ -203,12 +164,8 @@ fn unpremultiply(rgba: &mut [u8]) {
     }
 }
 
-/// The camera a fresh viewport starts with.
-///
-/// The aspect ratio is only a placeholder — `show()` sets the real one from the
-/// widget rect every frame — but it must not be left at the camera's own default,
-/// because `render_image` can be called before the first `show()` and would then
-/// export at the wrong aspect.
+/// The camera a fresh viewport starts with. `show()` replaces the aspect, but
+/// `render_image` may run before the first `show()`.
 fn default_camera() -> camera::OrbitalCamera {
     let mut camera = camera::OrbitalCamera::default();
     camera.set_aspect(800.0 / 600.0);
@@ -296,13 +253,8 @@ impl ActiveCamera {
     }
 }
 
-/// Everything a hover pick's result depends on.
-///
-/// Picking is a linear ray test over every atom and every bond, and it runs on
-/// every frame the pointer is over the viewport — which, during trajectory
-/// playback or an animated UI, is continuous. Nothing about the result can
-/// change unless the pointer moved, the camera moved, or the geometry changed,
-/// so an unchanged key means the previous answer still holds.
+/// Everything a hover pick's result depends on; an unchanged key reuses the
+/// previous pick.
 #[derive(Clone, Copy, PartialEq)]
 struct HoverPickKey {
     pointer: [u32; 2],
@@ -315,11 +267,8 @@ struct HoverPickKey {
 /// The camera, the mouse handling, the renderer and the overlay list of one
 /// molecule view.
 ///
-/// Generic over the renderer: the default, [`OffscreenRenderer`], is the fast
-/// interactive one, so code that names plain `InteractiveMoleculeViewport`
-/// keeps using it unchanged. [`Self::with_renderer`] plugs in any other
-/// [`MoleculeRenderer`], e.g. [`crate::PresentationRenderer`]. Dispatch is
-/// static, so the abstraction costs nothing per frame.
+/// The renderer defaults to [`OffscreenRenderer`]; [`Self::with_renderer`]
+/// plugs in any other [`MoleculeRenderer`], e.g. [`crate::PresentationRenderer`].
 pub struct InteractiveMoleculeViewport<R: MoleculeRenderer = OffscreenRenderer> {
     viewer: MoleculeViewer,
     camera: ActiveCamera,
@@ -334,13 +283,8 @@ pub struct InteractiveMoleculeViewport<R: MoleculeRenderer = OffscreenRenderer> 
     /// Atom under the pointer as of the last [`Self::show`], or `None` when the
     /// pointer is off the view or over empty space.
     hovered_atom: Option<usize>,
-    /// The last hover pick and the inputs it was computed from, so a stationary
-    /// pointer over a still scene reuses the answer instead of re-running the
-    /// ray test.
     last_hover_pick: Option<(HoverPickKey, Option<usize>)>,
-    /// The molecule's bounding sphere and the viewer revision it was measured
-    /// at, so fitting the clip planes every frame costs O(atoms) only when the
-    /// geometry changed.
+    /// The molecule's bounding sphere, keyed by viewer revision.
     molecule_bounds: Option<(u64, Option<(Vec3, f32)>)>,
 }
 
@@ -446,9 +390,6 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
 
     /// The atom under the pointer as of the last [`Self::show`], or `None` when
     /// the pointer is off the view or over empty space.
-    ///
-    /// This is state, not an event: read it every frame and it is always
-    /// current, including when the pointer moves off a molecule.
     pub fn hovered_atom(&self) -> Option<usize> {
         self.hovered_atom
     }
@@ -500,10 +441,7 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
         self.viewer.set_visible_atoms(visible);
     }
 
-    /// Frame the camera on what is currently drawn.
-    ///
-    /// Fits the *visible* atoms: hiding the solvent and then resetting the view
-    /// should frame the solute, not the box it used to sit in.
+    /// Frame the camera on the visible atoms (and periodic images).
     pub fn focus_on_molecule_center(&mut self) {
         let Some(molecule) = self.viewer.molecule.as_ref() else {
             return;
@@ -529,10 +467,8 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
             }
         }
 
-        // Frame the whole tiling, not just the primary cell: the replicas are
-        // drawn, so "reset the view" should show them. Each image is the
-        // primary cell rigidly translated, so its extent is the primary radius
-        // plus how far the image was moved.
+        // Frame the whole tiling: each image reaches the primary radius past
+        // its translation.
         if let Some(images) = self.viewer.periodic_images() {
             let reach = images
                 .translations()
@@ -620,14 +556,10 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
         self.offscreen.outline()
     }
 
-    /// Draw a line along the silhouettes of the molecule's atoms and bonds in
-    /// [`RenderStyle::Circles`] and [`RenderStyle::BallStick`] (ignored in
-    /// [`RenderStyle::Wireframe`]), or
-    /// `None` (the default) for none. Overlays are never outlined. See
-    /// [`Outline`] and [`OffscreenRenderer::set_outline`].
-    ///
-    /// The interactive view renders at egui points, so `width_px` is in points
-    /// on screen; [`Self::render_image`] rescales it to match.
+    /// Outline the molecule's silhouettes, or `None` (the default) for no
+    /// outline. See [`Outline`]. `width_px` is in egui points on screen;
+    /// [`Self::render_image`] rescales it to match. Not drawn in
+    /// [`RenderStyle::Wireframe`].
     pub fn set_outline(&mut self, outline: Option<Outline>) {
         self.offscreen.set_outline(outline);
     }
@@ -645,9 +577,8 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
     }
 
     /// Override the per-atom sphere radius of the main molecule (atom order),
-    /// or pass `None` to use element-derived radii. Lets callers draw
-    /// coarse-grained beads through the built-in pipeline (so they participate
-    /// in shading, picking and opacity) instead of a separate overlay.
+    /// or pass `None` to use element-derived radii (e.g. for coarse-grained
+    /// beads).
     pub fn set_atom_radii(&mut self, radii: Option<Vec<f32>>) {
         self.viewer.set_atom_radii(radii);
     }
@@ -669,10 +600,8 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
         self.offscreen.free_egui_texture(render_state);
     }
 
-    /// Size in pixels of the color target the interactive view last rendered at,
-    /// i.e. the on-screen viewport size. `(0, 0)` before the first
-    /// [`Self::show`]. Callers need it to convert a normalised region into a
-    /// pixel aspect ratio.
+    /// The on-screen viewport size in pixels, `(0, 0)` before the first
+    /// [`Self::show`].
     pub fn viewport_size(&self) -> (u32, u32) {
         self.offscreen.size()
     }
@@ -680,16 +609,12 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
     /// Render the current scene off-screen at an arbitrary size and return the
     /// pixels, for image export.
     ///
-    /// The camera, molecule, style and every registered overlay are used exactly
-    /// as they stand, so the output matches what is on screen; `request` only
-    /// controls the framing, the size and the background. Callers that want an
-    /// overlay left out should hide it through its render state first (e.g.
-    /// `set_state_by_type(AxisRenderState { visible: false })`) and restore it
-    /// afterwards.
+    /// Everything is drawn as on screen; `request` sets the framing, size and
+    /// background. To leave an overlay out, hide it through its render state
+    /// first.
     ///
-    /// This resizes the shared color target and blocks on a GPU readback, so the
-    /// interactive view must be re-rendered afterwards — call it *before*
-    /// [`Self::show`] within a frame and `show` will resize it back on its own.
+    /// Blocks on a GPU readback and resizes the shared target: call it before
+    /// [`Self::show`] within a frame.
     pub fn render_image(
         &mut self,
         render_state: &egui_wgpu::RenderState,
@@ -716,10 +641,7 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
 
         let previous_size = self.offscreen.size();
         let previous_mesh = self.offscreen.mesh_resolution();
-        // The outline width is in render-target pixels, and the export target
-        // is magnified over the on-screen one (larger size, supersampling, a
-        // cropped region). Scale the line by the same factor so the export
-        // shows the outline the user saw instead of a hairline.
+        // Scale the outline by the export's magnification over the screen.
         let previous_outline = self.offscreen.outline();
         if let Some(outline) = previous_outline {
             let scale = export_outline_scale(render_h, factor, previous_size.1, request.region);
@@ -1024,19 +946,11 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
             return;
         }
 
-        // Orbiting is not pointing. The hover key includes the camera, so a drag
-        // misses the cache on every frame and re-runs the whole ray test --
-        // exactly when the frame budget is tightest. Skipping it also stops the
-        // hover readout chasing the cursor around while the user is rotating.
+        // No hover picking while dragging the camera.
         let navigating = response.dragged();
 
         if response.hovered() && !navigating {
             if let Some(pointer) = response.hover_pos() {
-                // Reuse the previous answer while nothing that could change it
-                // has moved. Without this, parking the cursor over the view
-                // costs a full ray scan of every atom and every bond, every
-                // frame. The event still fires every frame, so hosts that
-                // consume the hover per-frame see no behaviour change.
                 let key = self.hover_pick_key(pointer);
                 let picked = match self.last_hover_pick {
                     Some((cached_key, picked)) if cached_key == key => picked,
@@ -1252,10 +1166,7 @@ mod tests {
 
     #[test]
     fn a_translucent_pixel_exports_at_full_brightness() {
-        // What the GPU leaves for a 50%-opacity red over a transparent clear:
-        // premultiplied, so rgb is already halved. Writing that straight out
-        // would export the molecule at half brightness — the whole reason
-        // `unpremultiply` exists.
+        // A 50%-opacity red over a transparent clear, premultiplied.
         let src = vec![128u8, 0, 0, 128];
         let (_, _, out) = export_pixels(&src, 1, 1, 1);
         assert_eq!(out[0], 255, "red restored to full, not {}", out[0]);
@@ -1264,10 +1175,8 @@ mod tests {
 
     #[test]
     fn a_transparent_edge_does_not_darken_the_colour() {
-        // Two opaque red pixels next to two fully transparent ones. Averaging
-        // straight alpha would give a half-brightness red — the dark halo the
-        // premultiplied filter avoids. The colour must stay saturated and only
-        // the alpha may drop.
+        // Two opaque red pixels next to two transparent ones: the colour stays
+        // saturated and only the alpha drops.
         let opaque = [255u8, 0, 0, 255];
         let clear = [0u8, 0, 0, 0];
         let src: Vec<u8> = [opaque, opaque, clear, clear].concat();
