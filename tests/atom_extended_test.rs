@@ -7,25 +7,44 @@ use std::path::Path;
 
 #[test]
 fn test_atom_extended_fields_mol2() {
-    let mol = Molecule::from_mol2(Path::new("Benzene.mol2"))
-        .expect("Failed to load Benzene.mol2");
+    let mol = Molecule::from_mol2(Path::new("Benzene.mol2")).expect("Failed to load Benzene.mol2");
 
     // MOL2 atoms should have None for PDB-specific fields
     for (index, atom) in mol.atoms.iter().enumerate() {
-        assert!(mol.name_of(atom).is_none(), "MOL2 atoms should not have name");
-        assert!(mol.res_name_of(atom).is_none(), "MOL2 atoms should not have res_name");
-        assert!(atom.chain_id().is_none(), "MOL2 atoms should not have chain_id");
-        assert!(atom.res_seq().is_none(), "MOL2 atoms should not have res_seq");
-        assert!(mol.occupancy(index).is_none(), "MOL2 atoms should not have occupancy");
-        assert!(mol.temp_factor(index).is_none(), "MOL2 atoms should not have temp_factor");
-        assert!(mol.charge(index).is_none(), "MOL2 atoms should not have charge");
+        assert!(
+            mol.name_of(atom).is_none(),
+            "MOL2 atoms should not have name"
+        );
+        assert!(
+            mol.res_name_of(atom).is_none(),
+            "MOL2 atoms should not have res_name"
+        );
+        assert!(
+            atom.chain_id().is_none(),
+            "MOL2 atoms should not have chain_id"
+        );
+        assert!(
+            atom.res_seq().is_none(),
+            "MOL2 atoms should not have res_seq"
+        );
+        assert!(
+            mol.occupancy(index).is_none(),
+            "MOL2 atoms should not have occupancy"
+        );
+        assert!(
+            mol.temp_factor(index).is_none(),
+            "MOL2 atoms should not have temp_factor"
+        );
+        assert!(
+            mol.charge(index).is_none(),
+            "MOL2 atoms should not have charge"
+        );
     }
 }
 
 #[test]
 fn test_atom_extended_fields_pdb() {
-    let mol = Molecule::from_pdb(Path::new("A.pdb"))
-        .expect("Failed to load A.pdb");
+    let mol = Molecule::from_pdb(Path::new("A.pdb")).expect("Failed to load A.pdb");
 
     // PDB atoms should have Some values for extended fields
     for atom in &mol.atoms {
@@ -49,8 +68,7 @@ fn test_atom_extended_fields_pdb() {
 
 #[test]
 fn test_atom_pdb_name_field() {
-    let mol = Molecule::from_pdb(Path::new("A.pdb"))
-        .expect("Failed to load A.pdb");
+    let mol = Molecule::from_pdb(Path::new("A.pdb")).expect("Failed to load A.pdb");
 
     // First atom should be "C00"
     assert_eq!(
@@ -62,8 +80,7 @@ fn test_atom_pdb_name_field() {
 
 #[test]
 fn test_atom_pdb_residue_info() {
-    let mol = Molecule::from_pdb(Path::new("A.pdb"))
-        .expect("Failed to load A.pdb");
+    let mol = Molecule::from_pdb(Path::new("A.pdb")).expect("Failed to load A.pdb");
 
     // Check residue information consistency
     for atom in &mol.atoms {
@@ -84,15 +101,14 @@ fn test_atom_pdb_residue_info() {
 
 #[test]
 fn test_atom_extended_structure() {
-    let mol = Molecule::from_pdb(Path::new("A.pdb"))
-        .expect("Failed to load A.pdb");
+    let mol = Molecule::from_pdb(Path::new("A.pdb")).expect("Failed to load A.pdb");
 
     let atom = &mol.atoms[0];
 
     // Verify all extended fields exist
     assert!(!atom.element.is_empty(), "Element should not be empty");
     assert!(atom.position.x.is_finite());
-    
+
     // Extended fields
     assert!(mol.name_of(atom).is_some());
     assert!(mol.res_name_of(atom).is_some());

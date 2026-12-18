@@ -136,10 +136,7 @@ fn main() {
             }
             "--early-depth" => early_depth = true,
             "--atoms" => {
-                sizes = args[i + 1]
-                    .split(',')
-                    .map(|s| s.parse().unwrap())
-                    .collect();
+                sizes = args[i + 1].split(',').map(|s| s.parse().unwrap()).collect();
                 i += 1;
             }
             _ => {}
@@ -226,7 +223,10 @@ fn main() {
                     set_state_by_type(
                         &shared,
                         AtomPairState::new(
-                            (0..count.saturating_sub(3)).step_by(13).map(|a| (a, a + 3)).collect(),
+                            (0..count.saturating_sub(3))
+                                .step_by(13)
+                                .map(|a| (a, a + 3))
+                                .collect(),
                         ),
                     );
                     set_state_by_type(

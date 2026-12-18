@@ -1,6 +1,7 @@
+use crate::atom_style::AtomStyle;
 use crate::molecule::Molecule;
-use crate::render_state::SharedRenderStates;
 use crate::offscreen_renderer::RenderStyle;
+use crate::render_state::SharedRenderStates;
 use crate::viewer::ColorFn;
 use lin_alg::f32::Vec3;
 
@@ -40,6 +41,13 @@ pub struct RenderFrameState<'a> {
     /// present, entry `i` replaces `color_fn`'s result for atom `i` (indices
     /// past the end fall back to `color_fn`). `molecule_opacity` still applies.
     pub atom_colors: Option<&'a [[f32; 4]]>,
+    /// Optional per-atom drawing mode and opacity, indexed by atom order (see
+    /// [`crate::atom_style`]). `None` draws every atom in `render_style`, as
+    /// if the field did not exist. With a list, each atom is drawn in its own
+    /// [`crate::AtomMode`] (atoms past the end: `render_style`, opaque), each
+    /// bond half in its atom's mode, and the opacity multiplies the atom's
+    /// colour alpha and `molecule_opacity`.
+    pub atom_styles: Option<&'a [AtomStyle]>,
     /// Optional per-atom visibility mask, indexed by atom order. `None` means
     /// every atom is visible. Where present, `visible[i] == false` hides atom
     /// `i` and every bond incident to it; indices past the end count as visible.
@@ -128,6 +136,7 @@ impl<'a> RenderFrameState<'a> {
             molecule_opacity,
             atom_radii: None,
             atom_colors: None,
+            atom_styles: None,
             visible: None,
             periodic_images: None,
             clear_color: DEFAULT_CLEAR_COLOR,
@@ -214,6 +223,13 @@ impl<'a> RenderFrameState<'a> {
     ) -> Self {
         self.atom_radii = atom_radii;
         self.atom_colors = atom_colors;
+        self
+    }
+
+    /// Attach per-atom drawing modes and opacities (see
+    /// [`RenderFrameState::atom_styles`]).
+    pub fn with_atom_styles(mut self, atom_styles: Option<&'a [AtomStyle]>) -> Self {
+        self.atom_styles = atom_styles;
         self
     }
 

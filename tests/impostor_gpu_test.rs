@@ -222,7 +222,10 @@ fn a_single_bond_has_round_balls_and_a_continuous_two_coloured_stick() {
 
     // Of constant width along its visible length.
     let half_width = |x: u32| {
-        let up = (0..cy).rev().find(|&y| is_background(&image, x, y)).unwrap();
+        let up = (0..cy)
+            .rev()
+            .find(|&y| is_background(&image, x, y))
+            .unwrap();
         let down = (cy..SIZE).find(|&y| is_background(&image, x, y)).unwrap();
         (down - up) as i32
     };

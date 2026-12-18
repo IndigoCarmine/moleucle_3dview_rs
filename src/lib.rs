@@ -65,9 +65,10 @@ pub const NM_TO_ANGSTROM: f32 = 10.0;
 
 pub mod additional_render;
 pub mod atom_radii;
+pub mod atom_style;
 pub mod camera;
-mod frustum;
 pub mod frame_state;
+mod frustum;
 pub mod lighting;
 pub mod look;
 pub mod molecule;
@@ -86,28 +87,29 @@ pub mod viewport;
 
 pub use additional_render::{AdditionalRender, GpuPipeline};
 pub use atom_radii::{ball_stick_radius, default_ball_stick_bond_radius, vdw_radius};
+pub use atom_style::{AtomMode, AtomStyle};
 pub use camera::{Camera, FlyCamera, OrbitalCamera};
 pub use frame_state::{RenderFrameState, DEFAULT_CLEAR_COLOR};
+pub use look::{Look, Material, Theme};
 pub use molecule::{
     Atom, AtomMeta, AtomRecord, Bond, Element, Molecule, MoleculeBuilder, SymbolId, SymbolTable,
 };
 pub use offscreen_renderer::{LodSettings, OffscreenRenderer, Outline, RenderStyle};
-pub use periodic::{PeriodicImages, MAX_PERIODIC_IMAGES};
 pub use overlays::{
     AtomGroup, AtomGroupRender, AtomGroupState, AtomPairRender, AtomPairState, AxesRender,
     AxesState, DebugRender, DebugRenderState, OverlaySphere, PointCloudLayer, PointCloudRender,
     PointCloudState, SelectedAtomRender, SelectedAtomRenderState, SimulationCellRender,
     SimulationCellState, SphereSet, SphereSetRender, SphereSetState,
 };
+pub use periodic::{PeriodicImages, MAX_PERIODIC_IMAGES};
+pub use presentation::{PresentationRenderer, PresentationStyle};
 pub use render_state::{
     get_state_clone_by_type, new_shared_states, set_state_by_type, with_state_by_type,
     with_state_mut_by_type, SharedRenderStates,
 };
-pub use look::{Look, Material, Theme};
-pub use presentation::{PresentationRenderer, PresentationStyle};
 pub use renderer::MoleculeRenderer;
-pub use schematic::{SchematicRenderer, SchematicStyle};
 pub use scene_types::{Entity, Mesh, Scene};
+pub use schematic::{SchematicRenderer, SchematicStyle};
 pub use sketch::{SketchBackground, SketchFrameInfo, SketchRenderer, SketchStyle};
 pub use viewer::{default_color_fn, ColorFn, MoleculeViewer};
 pub use viewport::{

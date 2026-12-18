@@ -324,8 +324,7 @@ impl SpatialGrid {
                 return;
             }
 
-            let index =
-                layout.cell_index([cell[0] as usize, cell[1] as usize, cell[2] as usize]);
+            let index = layout.cell_index([cell[0] as usize, cell[1] as usize, cell[2] as usize]);
             if !f(self.atoms_in(index), t_cell) {
                 return;
             }
@@ -410,9 +409,13 @@ mod tests {
 
     /// Same, through the grid: walk cells nearest-first and stop once no
     /// unvisited cell can hold anything closer.
-    fn grid_pick(grid: &SpatialGrid, atoms: &[Atom], radius: f32, origin: Vec3, dir: Vec3)
-        -> Option<usize>
-    {
+    fn grid_pick(
+        grid: &SpatialGrid,
+        atoms: &[Atom],
+        radius: f32,
+        origin: Vec3,
+        dir: Vec3,
+    ) -> Option<usize> {
         let mut best: Option<(f32, usize)> = None;
         grid.for_each_along_ray(origin, dir, |candidates, cell_entry_t| {
             if best.is_some_and(|(bt, _)| bt < cell_entry_t) {
@@ -459,7 +462,10 @@ mod tests {
 
             let expected = brute_force(&atoms, radius, origin, *dir);
             let actual = grid_pick(&grid, &atoms, radius, origin, *dir);
-            assert_eq!(expected, actual, "ray {index} from {origin:?} along {dir:?}");
+            assert_eq!(
+                expected, actual,
+                "ray {index} from {origin:?} along {dir:?}"
+            );
             if expected.is_some() {
                 hits += 1;
             }

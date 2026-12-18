@@ -56,10 +56,12 @@ pub(crate) fn fill_sphere_instances(
             .and_then(|r| r.get(i).copied())
             .unwrap_or_else(|| radius_for(atom));
         // Per-atom color override, else the color function.
-        let base = atom_colors.and_then(|c| c.get(i).copied()).unwrap_or_else(|| {
-            let c = color_fn(atom, false);
-            [c.0, c.1, c.2, c.3]
-        });
+        let base = atom_colors
+            .and_then(|c| c.get(i).copied())
+            .unwrap_or_else(|| {
+                let c = color_fn(atom, false);
+                [c.0, c.1, c.2, c.3]
+            });
         out.push(CircleInstance {
             center: [atom.position.x, atom.position.y, atom.position.z],
             radius,

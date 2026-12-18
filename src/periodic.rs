@@ -67,7 +67,8 @@ impl PeriodicImages {
     /// where draw order is visible.
     pub fn translations(&self) -> impl Iterator<Item = Vec3> + '_ {
         let cell = self.cell;
-        self.indices().map(move |image| cell.image_translation(image))
+        self.indices()
+            .map(move |image| cell.image_translation(image))
     }
 
     /// Every image's `(i, j, k)`, primary cell first, clamped to

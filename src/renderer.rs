@@ -256,9 +256,7 @@ impl MoleculeRenderer for OffscreenRenderer {
 /// A sphere around a molecule's atoms, padded by the largest van der Waals
 /// radius so it covers the atoms' surfaces in every style, not just their
 /// centres. `None` for no molecule or no atoms. O(atoms).
-pub(crate) fn molecule_bounding_sphere(
-    molecule: Option<&crate::Molecule>,
-) -> Option<(Vec3, f32)> {
+pub(crate) fn molecule_bounding_sphere(molecule: Option<&crate::Molecule>) -> Option<(Vec3, f32)> {
     let mol = molecule?;
     let (min, max) =
         crate::offscreen_renderer::bounds_of(mol.atoms.iter().map(|atom| atom.position))?;
@@ -273,10 +271,7 @@ pub(crate) fn molecule_bounding_sphere(
 
 /// The smallest sphere about `a`'s centre that also contains `b` (or
 /// whichever exists). Not minimal, but conservative and cheap.
-pub(crate) fn merge_spheres(
-    a: Option<(Vec3, f32)>,
-    b: Option<(Vec3, f32)>,
-) -> Option<(Vec3, f32)> {
+pub(crate) fn merge_spheres(a: Option<(Vec3, f32)>, b: Option<(Vec3, f32)>) -> Option<(Vec3, f32)> {
     match (a, b) {
         (Some((center, radius)), Some((other, other_radius))) => {
             let reach = (other - center).magnitude() + other_radius;
@@ -291,12 +286,10 @@ pub(crate) fn merge_spheres(
 /// the centre of their bounding box and its half diagonal. Conservative, not
 /// minimal. `None` for no items.
 pub(crate) fn sphere_around(items: impl IntoIterator<Item = (Vec3, f32)>) -> Option<(Vec3, f32)> {
-    let (min, max) = crate::offscreen_renderer::bounds_of(items.into_iter().flat_map(
-        |(c, r)| {
-            let r = Vec3::new(r, r, r);
-            [c - r, c + r]
-        },
-    ))?;
+    let (min, max) = crate::offscreen_renderer::bounds_of(items.into_iter().flat_map(|(c, r)| {
+        let r = Vec3::new(r, r, r);
+        [c - r, c + r]
+    }))?;
     let center = (min + max) * 0.5;
     Some((center, (max - center).magnitude()))
 }

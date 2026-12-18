@@ -49,7 +49,9 @@ fn render(
     let mut renderer = PresentationRenderer::with_look(look);
     renderer.set_style(PresentationStyle::Spheres);
     renderer.set_quality(Quality::Full);
-    renderer.ensure_resources(state, SIZE, SIZE).expect("resources");
+    renderer
+        .ensure_resources(state, SIZE, SIZE)
+        .expect("resources");
     let camera = camera();
     let rotation = camera.camera_rotation();
     let radii = vec![R; molecule.atoms.len()];
@@ -134,7 +136,10 @@ fn ambient_occlusion_darkens_the_contact_between_two_spheres() {
     let single_off = render(&state, plain_look(0.0), &single, white);
     let pair_off = render(&state, plain_look(0.0), &pair, white);
 
-    assert!(luma(&pair_ao, x, y) < 250.0, "the probe pixel is on the sphere");
+    assert!(
+        luma(&pair_ao, x, y) < 250.0,
+        "the probe pixel is on the sphere"
+    );
     let darkening_ao = luma(&single_ao, x, y) - luma(&pair_ao, x, y);
     let darkening_off = luma(&single_off, x, y) - luma(&pair_off, x, y);
     assert!(
@@ -161,8 +166,18 @@ fn transparent_background_keeps_alpha_for_every_look() {
     let (cx, cy) = project(Vec3::new(0.0, 0.0, 0.0));
     for look in Look::presets() {
         let image = render(&state, look, &molecule, [0.0, 0.0, 0.0, 0.0]);
-        assert_eq!(pixel(&image, 2, 2)[3], 0, "{}: corner is transparent", look.name);
-        assert_eq!(pixel(&image, SIZE - 3, SIZE - 3)[3], 0, "{}: corner", look.name);
+        assert_eq!(
+            pixel(&image, 2, 2)[3],
+            0,
+            "{}: corner is transparent",
+            look.name
+        );
+        assert_eq!(
+            pixel(&image, SIZE - 3, SIZE - 3)[3],
+            0,
+            "{}: corner",
+            look.name
+        );
         let centre = pixel(&image, cx, cy);
         assert!(centre[3] > 0, "{}: the atom is drawn", look.name);
         if look.material != moleucle_3dview_rs::Material::Glass {
@@ -200,7 +215,10 @@ fn transparent_edges_have_no_dark_or_background_fringe() {
         let straight = (px[0] as f32 + px[1] as f32 + px[2] as f32) / 3.0 * 255.0 / a as f32;
         assert!(straight > 90.0, "dark fringe: {px:?} -> {straight}");
     }
-    assert!(edge_pixels > 20, "the silhouette is antialiased in alpha ({edge_pixels})");
+    assert!(
+        edge_pixels > 20,
+        "the silhouette is antialiased in alpha ({edge_pixels})"
+    );
 }
 
 #[test]
@@ -220,8 +238,15 @@ fn the_depth_cue_does_not_fade_a_transparent_export() {
     let opaque = render(&state, look, &molecule, [0.0, 0.0, 0.0, 1.0]);
     let clear = render(&state, look, &molecule, [0.0, 0.0, 0.0, 0.0]);
     let ratio = |img: &[u8]| luma(img, far.0, far.1) / luma(img, near.0, near.1).max(1.0);
-    assert!(ratio(&opaque) < 0.85, "the cue fades the far sphere on screen");
-    assert!(ratio(&clear) > 0.9, "but not in a transparent export ({})", ratio(&clear));
+    assert!(
+        ratio(&opaque) < 0.85,
+        "the cue fades the far sphere on screen"
+    );
+    assert!(
+        ratio(&clear) > 0.9,
+        "but not in a transparent export ({})",
+        ratio(&clear)
+    );
     assert_eq!(pixel(&clear, far.0, far.1)[3], 255);
 }
 

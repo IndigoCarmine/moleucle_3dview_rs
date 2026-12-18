@@ -26,6 +26,14 @@
 //! 3. **Overlay pass.** [`AdditionalRender`] spheres and meshes, flat and
 //!    translucent, depth-tested against the drawing.
 //!
+//! With per-atom styles ([`crate::RenderFrameState::atom_styles`]) each atom
+//! is drawn in the sketch's own style its mode maps to (ball-and-stick,
+//! `Circles` spheres, licorice for wireframe) and each bond half in its
+//! atom's. Translucent atoms and halves are left out of steps 1–2 and drawn
+//! as one more layer after them: the id pass again, over the opaque depth,
+//! then the drawing pass with no background, faded by each primitive's
+//! opacity and blended over. Only the nearest translucent layer is drawn.
+//!
 //! # Colours
 //!
 //! Each [`SketchStyle`] has its own palette (see `palette.rs`); the frame's
@@ -211,6 +219,7 @@ struct SceneKey {
     unit_coloring: bool,
     visible_hash: u64,
     images: Option<Vec<[u32; 3]>>,
+    per_atom: bool,
 }
 
 /// The hand-drawn renderer. See the [module docs](self).
@@ -382,6 +391,7 @@ impl SketchRenderer {
             unit_coloring: self.unit_coloring,
             visible_hash,
             images,
+            per_atom: frame.atom_styles.is_some(),
         };
         if self.scene_key.as_ref() == Some(&key) {
             return false;
@@ -803,13 +813,13 @@ impl MoleculeRenderer for SketchRenderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &gbuffer_bg, &[]);
-            if self.scene.n_spheres > 0 {
+            if self.scene.n_opaque_spheres > 0 {
                 pass.set_pipeline(&gpu.sphere_pipeline);
-                pass.draw(0..6, 0..self.scene.n_spheres);
+                pass.draw(0..6, 0..self.scene.n_opaque_spheres);
             }
-            if self.scene.n_cylinders > 0 {
+            if self.scene.n_opaque_cylinders > 0 {
                 pass.set_pipeline(&gpu.cylinder_pipeline);
-                pass.draw(0..36, 0..self.scene.n_cylinders);
+                pass.draw(0..36, 0..self.scene.n_opaque_cylinders);
             }
         }
         {
@@ -830,6 +840,70 @@ impl MoleculeRenderer for SketchRenderer {
                 multiview_mask: None,
             });
             pass.set_pipeline(&gpu.composite_pipeline);
+            pass.set_bind_group(0, &composite_bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        // Per-atom styles: the translucent atoms and bond halves as one more
+        // layer. The id target is redrawn with the nearest translucent
+        // primitive in front of the opaque drawing (its depth is kept), and
+        // that layer is drawn the same way and blended over, faded by each
+        // primitive's opacity. Only the nearest translucent layer is drawn.
+        let (spheres, cylinders) = (
+            self.scene.n_opaque_spheres..self.scene.n_spheres,
+            self.scene.n_opaque_cylinders..self.scene.n_cylinders,
+        );
+        if !spheres.is_empty() || !cylinders.is_empty() {
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("sketch-id-layer-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.id_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &targets.depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &gbuffer_bg, &[]);
+                if !spheres.is_empty() {
+                    pass.set_pipeline(&gpu.sphere_pipeline);
+                    pass.draw(0..6, spheres);
+                }
+                if !cylinders.is_empty() {
+                    pass.set_pipeline(&gpu.cylinder_pipeline);
+                    pass.draw(0..36, cylinders);
+                }
+            }
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("sketch-draw-layer-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.color_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&gpu.composite_layer_pipeline);
             pass.set_bind_group(0, &composite_bg, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -1067,7 +1141,10 @@ mod tests {
         let g = validate("gbuffer", &gpu::gbuffer_source());
         assert_eq!(entry_points(&g), ["vs_sphere", "vs_cylinder", "fs_prim"]);
         let c = validate("composite", &gpu::composite_source());
-        assert_eq!(entry_points(&c), ["vs_full", "fs_composite"]);
+        assert_eq!(
+            entry_points(&c),
+            ["vs_full", "fs_composite", "fs_composite_layer"]
+        );
         let o = validate("overlay", &gpu::overlay_source());
         assert_eq!(
             entry_points(&o),

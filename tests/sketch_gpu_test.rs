@@ -473,7 +473,13 @@ fn overlay_cylinders_are_drawn_over_the_sketch() {
     let image = render(
         &state,
         &mut renderer,
-        &frame(&molecule, &camera(), RenderStyle::Circles, Some(&radii), [1.0; 4]),
+        &frame(
+            &molecule,
+            &camera(),
+            RenderStyle::Circles,
+            Some(&radii),
+            [1.0; 4],
+        ),
     );
     let p = px(&image, SIZE / 2, SIZE / 2);
     assert!(p[0] > 150 && p[1] < 80 && p[2] < 80, "centre is {p:?}");

@@ -197,8 +197,8 @@ pub(super) fn create(device: &wgpu::Device) -> Gpu {
         source: wgpu::ShaderSource::Wgsl(POST_WGSL.into()),
     });
 
-    let uniform_entry = |binding: u32, dynamic: bool, visibility: wgpu::ShaderStages| {
-        wgpu::BindGroupLayoutEntry {
+    let uniform_entry =
+        |binding: u32, dynamic: bool, visibility: wgpu::ShaderStages| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
             ty: wgpu::BindingType::Buffer {
@@ -207,8 +207,7 @@ pub(super) fn create(device: &wgpu::Device) -> Gpu {
                 min_binding_size: None,
             },
             count: None,
-        }
-    };
+        };
     let vf = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
     let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("presentation-globals-layout"),
@@ -219,8 +218,8 @@ pub(super) fn create(device: &wgpu::Device) -> Gpu {
         entries: &[uniform_entry(0, true, wgpu::ShaderStages::VERTEX)],
     });
 
-    let texture_entry = |binding: u32, sample_type: wgpu::TextureSampleType| {
-        wgpu::BindGroupLayoutEntry {
+    let texture_entry =
+        |binding: u32, sample_type: wgpu::TextureSampleType| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
@@ -229,8 +228,7 @@ pub(super) fn create(device: &wgpu::Device) -> Gpu {
                 multisampled: false,
             },
             count: None,
-        }
-    };
+        };
     let post_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("presentation-post-layout"),
         entries: &[
@@ -751,7 +749,11 @@ mod tests {
     }
 
     fn entry_points(module: &naga::Module) -> Vec<&str> {
-        module.entry_points.iter().map(|e| e.name.as_str()).collect()
+        module
+            .entry_points
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect()
     }
 
     #[test]
@@ -773,7 +775,13 @@ mod tests {
         }
         let post = validate("post.wgsl", POST_WGSL);
         let names = entry_points(&post);
-        for name in ["vs_fullscreen", "fs_ssao", "fs_blur_h", "fs_blur_v", "fs_composite"] {
+        for name in [
+            "vs_fullscreen",
+            "fs_ssao",
+            "fs_blur_h",
+            "fs_blur_v",
+            "fs_composite",
+        ] {
             assert!(names.contains(&name), "post.wgsl lacks {name}");
         }
     }

@@ -266,7 +266,10 @@ mod tests {
         assert_eq!(sticks.len(), 1);
         assert_eq!(sticks[0].color_a, pack_rgba([1.0, 0.0, 0.0, 0.5]));
         assert_eq!(sticks[0].color_b, pack_rgba([0.0, 0.0, 1.0, 0.25]));
-        assert!((sticks[0].split - 0.075).abs() < 1e-6, "the bond's midpoint");
+        assert!(
+            (sticks[0].split - 0.075).abs() < 1e-6,
+            "the bond's midpoint"
+        );
     }
 
     fn length(stick: &CylinderInstance) -> f32 {

@@ -10,7 +10,6 @@ use moleucle_3dview_rs::{
 };
 use std::path::Path;
 
-
 struct SimpleViewerApp {
     viewport: InteractiveMoleculeViewport,
     render_state: Option<egui_wgpu::RenderState>,
@@ -281,7 +280,6 @@ impl SimpleViewerApp {
              the shell at alpha 1.0. Try every render style — each uses a different pipeline.",
         );
     }
-
 }
 
 fn load_default_molecule() -> Result<Molecule, String> {
