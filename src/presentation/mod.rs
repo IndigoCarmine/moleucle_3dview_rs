@@ -17,6 +17,12 @@
 //!    molecule with weighted-blended order-independent transparency (and,
 //!    only when they have ink lines, its nearest surface into the depth
 //!    target afterwards, for the lines).
+//!    With per-atom styles ([`crate::RenderFrameState::atom_styles`]) each
+//!    atom takes the preset its mode maps to
+//!    ([`PresentationStyle::from_atom_mode`]) and each bond half its atom's;
+//!    translucent atoms and halves are drawn after everything opaque, back to
+//!    front, writing neither depth nor ids (glass: order-independent as
+//!    always).
 //! 2. **SSAO** from depth alone (normals reconstructed from depth) at half the
 //!    internal resolution, then a depth-aware separable blur. On backdrop
 //!    pixels the same pass computes the soft backdrop shadow some looks use.
@@ -38,6 +44,7 @@ mod gpu;
 
 use crate::additional_render::AdditionalRender;
 use crate::atom_radii::vdw_radius;
+use crate::atom_style::{atom_style_at, order_back_to_front, AtomMode, DepthItem, DepthRun};
 use crate::frame_state::RenderFrameState;
 use crate::look::{dimensions, srgb_to_linear, Look, Material, SilhouetteMode};
 use crate::offscreen_renderer::{Outline, RenderStyle};
@@ -106,6 +113,28 @@ impl PresentationStyle {
     fn has_bonds(self) -> bool {
         !matches!(self, Self::Spheres)
     }
+
+    /// The preset a per-atom [`AtomMode`] draws its atom in: ball & stick,
+    /// van der Waals spheres, and licorice for wireframe (as
+    /// [`Self::from_render_style`] maps the global styles).
+    pub fn from_atom_mode(mode: AtomMode) -> Self {
+        match mode {
+            AtomMode::BallStick => Self::BallAndStick,
+            AtomMode::Spheres => Self::Spheres,
+            AtomMode::Wireframe => Self::Licorice,
+        }
+    }
+}
+
+/// Most draw calls the translucent part of a per-atom frame may take per
+/// periodic image (see [`order_back_to_front`]).
+const MAX_TRANSLUCENT_RUNS: usize = 512;
+
+/// The pipeline a translucent per-atom primitive is drawn with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TranslucentKind {
+    Bond,
+    Sphere,
 }
 
 /// Which quality the next frames render at.
@@ -136,6 +165,7 @@ struct CacheKey {
     palette: crate::look::Palette,
     glass: bool,
     theme_colors: bool,
+    per_atom: bool,
 }
 
 #[derive(Default)]
@@ -182,6 +212,14 @@ pub struct PresentationRenderer {
     bond_capacity: usize,
     bond_count: u32,
     molecule_translucent: bool,
+    /// Per-atom frames only (and never glass, which needs no order): the
+    /// translucent atoms and bond halves, kept out of the buffers above and
+    /// drawn after everything opaque, back to front.
+    translucent_spheres: Vec<SphereInstance>,
+    translucent_bonds: Vec<BondInstance>,
+    translucent_order: TranslucentOrder,
+    /// The geometry revision and projection the order was sorted for.
+    translucent_order_key: Option<(u64, [u32; 16])>,
     cache_key: Option<CacheKey>,
     bounds: Option<(u64, Vec3, f32)>,
 
@@ -230,6 +268,10 @@ impl PresentationRenderer {
             bond_capacity: 0,
             bond_count: 0,
             molecule_translucent: false,
+            translucent_spheres: Vec::new(),
+            translucent_bonds: Vec::new(),
+            translucent_order: TranslucentOrder::default(),
+            translucent_order_key: None,
             cache_key: None,
             bounds: None,
             overlays: Vec::new(),
@@ -356,6 +398,17 @@ impl PresentationRenderer {
 
     /// Colour (straight sRGB RGBA) of atom `index`.
     fn atom_color(&self, frame: &RenderFrameState<'_>, index: usize, glass: bool) -> [f32; 4] {
+        self.atom_color_in(self.style, frame, index, glass)
+    }
+
+    /// [`Self::atom_color`] for an atom drawn in `style`.
+    fn atom_color_in(
+        &self,
+        style: PresentationStyle,
+        frame: &RenderFrameState<'_>,
+        index: usize,
+        glass: bool,
+    ) -> [f32; 4] {
         let Some(mol) = frame.molecule else {
             return [1.0; 4];
         };
@@ -373,7 +426,7 @@ impl PresentationRenderer {
             // geometry (balls and sticks) needs denser glass to read at all.
             let el = atom.element.trim();
             let clear = el.eq_ignore_ascii_case("C") || el.eq_ignore_ascii_case("H");
-            let thin = self.style != PresentationStyle::Spheres;
+            let thin = style != PresentationStyle::Spheres;
             c[3] = match (clear, thin) {
                 (true, false) => 0.2,
                 (true, true) => 0.42,
@@ -386,12 +439,17 @@ impl PresentationRenderer {
     }
 
     fn atom_radius(&self, frame: &RenderFrameState<'_>, index: usize) -> f32 {
+        Self::atom_radius_in(self.style, frame, index)
+    }
+
+    /// The radius of atom `index` drawn in `style`.
+    fn atom_radius_in(style: PresentationStyle, frame: &RenderFrameState<'_>, index: usize) -> f32 {
         let Some(mol) = frame.molecule else {
             return 0.0;
         };
         let custom = frame.atom_radii.and_then(|r| r.get(index)).copied();
         let vdw = || vdw_radius(&mol.atoms[index].element);
-        match self.style {
+        match style {
             PresentationStyle::Spheres => custom.unwrap_or_else(vdw),
             PresentationStyle::BallAndStick => {
                 custom.unwrap_or_else(vdw) * dimensions::BALL_STICK_ATOM_SCALE
@@ -401,13 +459,145 @@ impl PresentationRenderer {
     }
 
     fn bond_radius(&self) -> f32 {
-        match self.style {
+        Self::bond_radius_in(self.style)
+    }
+
+    fn bond_radius_in(style: PresentationStyle) -> f32 {
+        match style {
             PresentationStyle::Licorice => dimensions::LICORICE_RADIUS,
             _ => dimensions::BALL_STICK_BOND_RADIUS,
         }
     }
 
+    /// Fill the instances of a frame with per-atom styles: every atom in the
+    /// preset its mode maps to ([`PresentationStyle::from_atom_mode`]), every
+    /// bond half in its own atom's preset (none for a sphere), the style's
+    /// opacity folded into the colour. Translucent atoms and their halves go
+    /// to the translucent lists, except in glass, where everything is drawn
+    /// order-independently anyway.
+    fn fill_per_atom_instances(&mut self, frame: &RenderFrameState<'_>, glass: bool) {
+        let mut spheres = std::mem::take(&mut self.sphere_scratch);
+        let mut bonds = std::mem::take(&mut self.bond_scratch);
+        let mut t_spheres = std::mem::take(&mut self.translucent_spheres);
+        let mut t_bonds = std::mem::take(&mut self.translucent_bonds);
+        spheres.clear();
+        bonds.clear();
+        t_spheres.clear();
+        t_bonds.clear();
+        let (Some(mol), Some(styles)) = (frame.molecule, frame.atom_styles) else {
+            self.sphere_scratch = spheres;
+            self.bond_scratch = bonds;
+            self.translucent_spheres = t_spheres;
+            self.translucent_bonds = t_bonds;
+            return;
+        };
+        let fallback = AtomMode::from_render_style(self.style.to_render_style());
+        let n = mol.atoms.len();
+        let atoms: Vec<(PresentationStyle, [f32; 4])> = (0..n)
+            .map(|i| {
+                let style = atom_style_at(styles, i, fallback);
+                let preset = PresentationStyle::from_atom_mode(style.mode);
+                let mut color = self.atom_color_in(preset, frame, i, glass);
+                color[3] = if frame.is_atom_visible(i) {
+                    (color[3] * style.clamped_opacity()).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (preset, color)
+            })
+            .collect();
+        // Glass blends everything order-independently: one list.
+        let translucent = |color: [f32; 4]| !glass && color[3] < 1.0;
+        for (i, atom) in mol.atoms.iter().enumerate() {
+            let (preset, color) = atoms[i];
+            if color[3] <= 0.0 {
+                continue;
+            }
+            let p = atom.position;
+            let instance = SphereInstance {
+                center: [p.x, p.y, p.z],
+                radius: Self::atom_radius_in(preset, frame, i),
+                color: pack_rgba(color),
+                id: i as u32 + 1,
+            };
+            if translucent(color) {
+                t_spheres.push(instance);
+            } else {
+                spheres.push(instance);
+            }
+        }
+        for (bi, bond) in mol.bonds.iter().enumerate() {
+            let (ia, ib) = bond.endpoints();
+            if ia >= n || ib >= n || !frame.is_atom_visible(ia) || !frame.is_atom_visible(ib) {
+                continue;
+            }
+            let Some((a, b)) = mol.bond_endpoints(bond) else {
+                continue;
+            };
+            if (b - a).magnitude() < 1e-4 {
+                continue;
+            }
+            let half = |(preset, color): (PresentationStyle, [f32; 4])| {
+                (color[3] > 0.0 && preset.has_bonds()).then(|| Self::bond_radius_in(preset))
+            };
+            let (ha, hb) = (half(atoms[ia]), half(atoms[ib]));
+            let (ca, cb) = (atoms[ia].1, atoms[ib].1);
+            let id = (n + 1 + bi) as u32;
+            let mut push = |instance: BondInstance, color: [f32; 4]| {
+                if translucent(color) {
+                    t_bonds.push(instance);
+                } else {
+                    bonds.push(instance);
+                }
+            };
+            if ha.is_some() && ha == hb && translucent(ca) == translucent(cb) {
+                push(
+                    BondInstance {
+                        a: [a.x, a.y, a.z],
+                        radius: ha.unwrap_or_default(),
+                        b: [b.x, b.y, b.z],
+                        color_a: pack_rgba(ca),
+                        color_b: pack_rgba(cb),
+                        id,
+                    },
+                    ca,
+                );
+                continue;
+            }
+            let mid = (a + b) * 0.5;
+            for (radius, end, color) in [(ha, a, ca), (hb, b, cb)] {
+                let Some(radius) = radius else {
+                    continue;
+                };
+                let packed = pack_rgba(color);
+                push(
+                    BondInstance {
+                        a: [end.x, end.y, end.z],
+                        radius,
+                        b: [mid.x, mid.y, mid.z],
+                        color_a: packed,
+                        color_b: packed,
+                        id,
+                    },
+                    color,
+                );
+            }
+        }
+        // Only the glass decision reads this in a per-atom frame.
+        self.molecule_translucent = !t_spheres.is_empty() || !t_bonds.is_empty();
+        self.sphere_scratch = spheres;
+        self.bond_scratch = bonds;
+        self.translucent_spheres = t_spheres;
+        self.translucent_bonds = t_bonds;
+    }
+
     fn fill_instances(&mut self, frame: &RenderFrameState<'_>, glass: bool) {
+        if frame.atom_styles.is_some() {
+            self.fill_per_atom_instances(frame, glass);
+            return;
+        }
+        self.translucent_spheres.clear();
+        self.translucent_bonds.clear();
         let mut spheres = std::mem::take(&mut self.sphere_scratch);
         let mut bonds = std::mem::take(&mut self.bond_scratch);
         spheres.clear();
@@ -597,8 +787,10 @@ impl PresentationRenderer {
             palette: self.look.palette,
             glass,
             theme_colors: self.theme_element_colors,
+            per_atom: frame.atom_styles.is_some(),
         };
-        if self.cache_key != Some(key) {
+        let rebuilt = self.cache_key != Some(key);
+        if rebuilt {
             self.fill_instances(frame, glass);
             self.sphere_count = gpu::upload(
                 device,
@@ -652,6 +844,21 @@ impl PresentationRenderer {
             .camera_position
             .or_else(|| eye_from_view_proj(&frame.view_proj))
             .unwrap_or(Vec3::new(0.0, 0.0, -10.0));
+
+        // A per-atom frame's translucent part, back to front for this view.
+        let has_translucent =
+            !(self.translucent_spheres.is_empty() && self.translucent_bonds.is_empty());
+        let order_key = (frame.geometry_revision, frame.view_proj.map(f32::to_bits));
+        if has_translucent && (rebuilt || self.translucent_order_key != Some(order_key)) {
+            self.translucent_order.sort(
+                &self.translucent_spheres,
+                &self.translucent_bonds,
+                eye,
+                forward,
+            );
+            self.translucent_order.upload(device, queue);
+            self.translucent_order_key = Some(order_key);
+        }
         let (center, radius) = self
             .molecule_bounds(frame)
             .unwrap_or((eye + forward * 5.0, 1.0));
@@ -830,8 +1037,13 @@ impl PresentationRenderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &gpu.globals_bind_group, &[]);
+            let per_atom = frame.atom_styles.is_some();
             let molecule_phase = if glass {
                 None
+            } else if per_atom {
+                // Opaque lists in the opaque phase; the translucent part
+                // follows below, in order.
+                Some(false)
             } else {
                 Some(self.molecule_translucent)
             };
@@ -848,6 +1060,9 @@ impl PresentationRenderer {
                             self.bond_buffer.as_ref(),
                             self.bond_count,
                         );
+                    }
+                    if translucent_phase && !glass && per_atom && has_translucent {
+                        self.translucent_order.draw(&mut pass, gpu);
                     }
                     for batch in &self.overlay_batches {
                         if batch.translucent != translucent_phase {
@@ -1048,6 +1263,99 @@ fn draw_molecule(
         pass.set_pipeline(spheres);
         pass.set_vertex_buffer(0, buf.slice(..));
         pass.draw(0..6, 0..sphere_count);
+    }
+}
+
+/// The translucent part of a per-atom frame, laid out back to front for one
+/// view, with its draw calls.
+#[derive(Default)]
+struct TranslucentOrder {
+    items: Vec<DepthItem<TranslucentKind>>,
+    runs: Vec<DepthRun<TranslucentKind>>,
+    spheres: Vec<SphereInstance>,
+    bonds: Vec<BondInstance>,
+    sphere_buffer: Option<wgpu::Buffer>,
+    sphere_capacity: usize,
+    bond_buffer: Option<wgpu::Buffer>,
+    bond_capacity: usize,
+}
+
+impl TranslucentOrder {
+    /// Order `spheres` and `bonds` by the view depth of their centres
+    /// (a bond's midpoint), farthest first.
+    fn sort(
+        &mut self,
+        spheres: &[SphereInstance],
+        bonds: &[BondInstance],
+        eye: Vec3,
+        forward: Vec3,
+    ) {
+        let depth = |p: [f32; 3]| (Vec3::new(p[0], p[1], p[2]) - eye).dot(forward);
+        self.items.clear();
+        self.items
+            .extend(spheres.iter().enumerate().map(|(i, s)| DepthItem {
+                kind: TranslucentKind::Sphere,
+                index: i as u32,
+                depth: depth(s.center),
+            }));
+        self.items
+            .extend(bonds.iter().enumerate().map(|(i, b)| DepthItem {
+                kind: TranslucentKind::Bond,
+                index: i as u32,
+                depth: depth([
+                    (b.a[0] + b.b[0]) * 0.5,
+                    (b.a[1] + b.b[1]) * 0.5,
+                    (b.a[2] + b.b[2]) * 0.5,
+                ]),
+            }));
+        // Inside a coarsened slab, bonds before the balls around them.
+        self.runs =
+            order_back_to_front(&mut self.items, MAX_TRANSLUCENT_RUNS, |kind| kind as usize);
+        self.spheres.clear();
+        self.bonds.clear();
+        for item in &self.items {
+            match item.kind {
+                TranslucentKind::Sphere => self.spheres.push(spheres[item.index as usize]),
+                TranslucentKind::Bond => self.bonds.push(bonds[item.index as usize]),
+            }
+        }
+    }
+
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        gpu::upload(
+            device,
+            queue,
+            &mut self.sphere_buffer,
+            &mut self.sphere_capacity,
+            "presentation-translucent-spheres",
+            wgpu::BufferUsages::VERTEX,
+            &self.spheres,
+        );
+        gpu::upload(
+            device,
+            queue,
+            &mut self.bond_buffer,
+            &mut self.bond_capacity,
+            "presentation-translucent-bonds",
+            wgpu::BufferUsages::VERTEX,
+            &self.bonds,
+        );
+    }
+
+    /// Blend the runs over the frame: depth-tested, writing neither depth nor
+    /// ids (the translucent pipeline variants).
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, gpu: &Gpu) {
+        for run in &self.runs {
+            let (pipeline, buffer, vertices) = match run.kind {
+                TranslucentKind::Bond => (gpu.bonds.get(true), &self.bond_buffer, 36),
+                TranslucentKind::Sphere => (gpu.spheres.get(true), &self.sphere_buffer, 6),
+            };
+            if let Some(buffer) = buffer {
+                pass.set_pipeline(pipeline);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..vertices, run.start..run.end);
+            }
+        }
     }
 }
 
