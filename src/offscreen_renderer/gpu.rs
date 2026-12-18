@@ -124,6 +124,23 @@ pub(super) struct GpuResources {
     pub(super) stick_instance_buffer: Option<wgpu::Buffer>,
     pub(super) stick_instance_count: u32,
     pub(super) stick_instance_capacity: usize,
+    /// The translucent part of a frame with per-atom styles, laid out back to
+    /// front for the current view. Empty (and never allocated) otherwise.
+    pub(super) translucent: TranslucentBuffers,
+}
+
+/// One growable instance buffer for each kind of translucent per-atom
+/// primitive.
+#[derive(Default)]
+pub(super) struct TranslucentBuffers {
+    pub(super) spheres: Option<wgpu::Buffer>,
+    pub(super) sphere_capacity: usize,
+    pub(super) sticks: Option<wgpu::Buffer>,
+    pub(super) stick_capacity: usize,
+    pub(super) lines: Option<wgpu::Buffer>,
+    pub(super) line_capacity: usize,
+    pub(super) crosses: Option<wgpu::Buffer>,
+    pub(super) cross_capacity: usize,
 }
 
 /// Upload `data` into a persistent instance buffer, reusing the existing
@@ -436,6 +453,7 @@ pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
         stick_instance_buffer: None,
         stick_instance_count: 0,
         stick_instance_capacity: 0,
+        translucent: TranslucentBuffers::default(),
     }
 }
 

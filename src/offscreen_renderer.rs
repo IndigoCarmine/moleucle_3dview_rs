@@ -15,10 +15,12 @@ mod render_styles;
 pub use lod::LodSettings;
 
 use crate::atom_radii::ball_stick_radius;
+use crate::atom_style::{AtomMode, DepthRun};
 use gpu::{
     create_gpu_resources, upload_instances, GpuResources, CYLINDER_VERTICES, SPHERE_VERTICES,
 };
 use render_styles::circles::{fill_circle_instances, fill_sphere_instances, CircleInstance};
+use render_styles::per_atom::{Kind as TranslucentKind, PerAtomGeometry, TranslucentOrder};
 use render_styles::sticks::fill_stick_instances;
 
 /// What [`OffscreenRenderer::mesh_resolution`] reports until something sets
@@ -327,6 +329,9 @@ fn outline_uniforms(outline: Option<Outline>) -> (f32, [f32; 4]) {
 struct GeometryCacheKey {
     geometry_revision: u64,
     render_style: RenderStyle,
+    /// Whether the frame had per-atom styles, which are drawn by different
+    /// builders into the same buffers.
+    per_atom: bool,
 }
 
 pub struct OffscreenRenderer {
@@ -368,6 +373,14 @@ pub struct OffscreenRenderer {
     scratch_bonded_atoms: Vec<bool>,
     /// Silhouette rim for the molecule's surfaces; `None` draws them plain.
     outline: Option<Outline>,
+    /// Geometry of a frame with per-atom styles. Untouched (and empty) while
+    /// frames have none.
+    per_atom: PerAtomGeometry,
+    /// `per_atom`'s translucent part in back-to-front order for the view it
+    /// was sorted for, and that view: the geometry revision and the
+    /// projection's bits.
+    translucent_order: TranslucentOrder,
+    translucent_order_key: Option<(u64, [u32; 16])>,
 }
 
 /// One [`AdditionalRender`]'s retained CPU scratch and GPU buffers.
@@ -462,6 +475,9 @@ impl OffscreenRenderer {
             scratch_atom_cross_instances: Vec::new(),
             scratch_bonded_atoms: Vec::new(),
             outline: None,
+            per_atom: PerAtomGeometry::default(),
+            translucent_order: TranslucentOrder::default(),
+            translucent_order_key: None,
         }
     }
 
@@ -528,6 +544,10 @@ impl OffscreenRenderer {
     /// (the default) for none. It is
     /// ignored in [`RenderStyle::Wireframe`], and overlays from additional
     /// renders are never outlined. See [`Outline`] for how it is drawn.
+    ///
+    /// With per-atom styles ([`RenderFrameState::atom_styles`]) the balls,
+    /// spheres and sticks of every atom are outlined whatever the global
+    /// style; lines never are, and a translucent atom's rim fades with it.
     ///
     /// Only a uniform and the pipeline choice change, so this is cheap to
     /// toggle every frame and does not rebuild any geometry.
@@ -711,12 +731,19 @@ impl OffscreenRenderer {
         let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let render_style = drawn_style(self.preference.render_style());
+        // With per-atom styles every atom and bond half is built by
+        // `PerAtomGeometry` and drawn by `draw_per_atom` instead of the
+        // global style's builders below. Without them nothing on this path
+        // changes.
+        let per_atom = frame.atom_styles.is_some() && frame.molecule.is_some();
         // Every style but Wireframe draws one sphere impostor per atom;
         // BallStick adds one cylinder impostor per bond line. Nothing is
         // tessellated, so the cost is a few bytes per atom whatever the zoom.
-        let use_lines = matches!(render_style, RenderStyle::Wireframe);
-        let use_sticks = matches!(render_style, RenderStyle::BallStick);
-        let circles = matches!(render_style, RenderStyle::Circles);
+        let use_lines = !per_atom && matches!(render_style, RenderStyle::Wireframe);
+        let use_sticks = !per_atom && matches!(render_style, RenderStyle::BallStick);
+        // Per-atom frames draw every sphere exact (ray traced), so that balls,
+        // spheres and the sticks between them meet at their true depths.
+        let circles = !per_atom && matches!(render_style, RenderStyle::Circles);
 
         // Instances don't depend on the camera, so rebuild them only when the
         // molecule/style/color/positions change — not every frame. The
@@ -725,12 +752,38 @@ impl OffscreenRenderer {
         // idle 500k-atom view, and equal-size trajectory frames, don't churn.
         let cache_key = self.build_geometry_cache_key(frame);
         let cache_miss = self.geometry_cache_key != Some(cache_key);
-        let rebuild_spheres = !use_lines && cache_miss;
+        let rebuild_spheres = !per_atom && !use_lines && cache_miss;
         let rebuild_sticks = use_sticks && cache_miss;
         let rebuild_lines = use_lines && cache_miss;
-        // Decided here, before `gpu` takes a mutable borrow of `self`.
-        let molecule_translucent = self.molecule_translucency(frame);
-        let rim = outline_rim(self.outline, render_style);
+        let rebuild_per_atom = per_atom && cache_miss;
+        // Decided here, before `gpu` takes a mutable borrow of `self`. A
+        // per-atom frame sorts its opaque and translucent parts itself.
+        let molecule_translucent = !per_atom && self.molecule_translucency(frame);
+        let rim = if per_atom {
+            // Some atoms may have surfaces whatever the global style is.
+            self.outline.is_some_and(|o| o.is_visible())
+        } else {
+            outline_rim(self.outline, render_style)
+        };
+        let eye = eye_from_view_proj(&frame.view_proj)
+            .or(frame.camera_position)
+            .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+
+        if rebuild_per_atom {
+            self.per_atom
+                .fill(frame, AtomMode::from_render_style(render_style));
+        }
+        // The translucent part is re-sorted whenever the view or the
+        // geometry changes; a still frame reuses the last order.
+        let has_translucent = per_atom && self.per_atom.has_translucent();
+        let order_key = (frame.geometry_revision, frame.view_proj.map(f32::to_bits));
+        let sort_translucent =
+            has_translucent && (rebuild_per_atom || self.translucent_order_key != Some(order_key));
+        if sort_translucent {
+            self.translucent_order
+                .sort(&self.per_atom, eye, frame.camera_forward.to_normalized());
+            self.translucent_order_key = Some(order_key);
+        }
 
         let mut circle_scratch = std::mem::take(&mut self.scratch_circle_instances);
         let mut stick_scratch = std::mem::take(&mut self.scratch_stick_instances);
@@ -890,6 +943,87 @@ impl OffscreenRenderer {
             self.geometry_cache_key = Some(cache_key);
         }
 
+        if rebuild_per_atom {
+            let geometry = &self.per_atom;
+            let (device, queue) = (&render_state.device, &render_state.queue);
+            gpu.circles_instance_count = upload_instances(
+                device,
+                queue,
+                &mut gpu.circles_instance_buffer,
+                &mut gpu.circles_instance_capacity,
+                "offscreen-circles-instance-buffer",
+                &geometry.spheres,
+            );
+            gpu.stick_instance_count = upload_instances(
+                device,
+                queue,
+                &mut gpu.stick_instance_buffer,
+                &mut gpu.stick_instance_capacity,
+                "offscreen-stick-instance-buffer",
+                &geometry.sticks,
+            );
+            gpu.bond_line_count = upload_instances(
+                device,
+                queue,
+                &mut gpu.bond_line_buffer,
+                &mut gpu.bond_line_capacity,
+                "offscreen-bond-line-buffer",
+                &geometry.lines,
+            );
+            gpu.atom_cross_count = upload_instances(
+                device,
+                queue,
+                &mut gpu.atom_cross_buffer,
+                &mut gpu.atom_cross_capacity,
+                "offscreen-atom-cross-buffer",
+                &geometry.crosses,
+            );
+            self.geometry_cache_key = Some(cache_key);
+        }
+
+        if sort_translucent {
+            let order = &self.translucent_order;
+            let (device, queue) = (&render_state.device, &render_state.queue);
+            let buffers = &mut gpu.translucent;
+            upload_instances(
+                device,
+                queue,
+                &mut buffers.spheres,
+                &mut buffers.sphere_capacity,
+                "offscreen-translucent-sphere-buffer",
+                &order.spheres,
+            );
+            upload_instances(
+                device,
+                queue,
+                &mut buffers.sticks,
+                &mut buffers.stick_capacity,
+                "offscreen-translucent-stick-buffer",
+                &order.sticks,
+            );
+            upload_instances(
+                device,
+                queue,
+                &mut buffers.lines,
+                &mut buffers.line_capacity,
+                "offscreen-translucent-line-buffer",
+                &order.lines,
+            );
+            upload_instances(
+                device,
+                queue,
+                &mut buffers.crosses,
+                &mut buffers.cross_capacity,
+                "offscreen-translucent-cross-buffer",
+                &order.crosses,
+            );
+        }
+        let translucent_runs: &[DepthRun<TranslucentKind>] = if has_translucent {
+            &self.translucent_order.runs
+        } else {
+            &[]
+        };
+
         if rebuild_lines {
             gpu.bond_line_count = upload_instances(
                 &render_state.device,
@@ -958,9 +1092,6 @@ impl OffscreenRenderer {
 
         let focal = 1.0 / (frame.fov_y * 0.5).tan();
         let (outline_px, outline_color) = outline_uniforms(self.outline.filter(|_| rim));
-        let eye = eye_from_view_proj(&frame.view_proj)
-            .or(frame.camera_position)
-            .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
         let uniforms = Uniforms {
             view_proj: frame.view_proj,
             viewport: [self.width as f32, self.height as f32],
@@ -1118,7 +1249,15 @@ impl OffscreenRenderer {
             for translucent_phase in [false, true] {
                 for &image_offset in &image_offsets {
                     pass.set_bind_group(1, &gpu.image_bind_group, &[image_offset]);
-                    if molecule_translucent == translucent_phase {
+                    if per_atom {
+                        Self::draw_per_atom(
+                            &mut pass,
+                            gpu,
+                            rim,
+                            translucent_phase,
+                            translucent_runs,
+                        );
+                    } else if molecule_translucent == translucent_phase {
                         let depth_write = !molecule_translucent;
 
                         if use_lines {
@@ -1242,6 +1381,80 @@ impl OffscreenRenderer {
         self.scratch_atom_cross_instances = cross_scratch;
         self.scratch_bonded_atoms = bonded_scratch;
         Ok(())
+    }
+
+    /// Draw a per-atom frame's molecule: in the opaque phase every opaque
+    /// line, cross, stick and sphere, writing depth; in the translucent phase
+    /// the translucent ones back to front (`runs`, see [`TranslucentOrder`]),
+    /// depth-tested but writing no depth, so everything behind them shows
+    /// through. Spheres are always the exact ray-traced impostors.
+    fn draw_per_atom(
+        pass: &mut wgpu::RenderPass<'_>,
+        gpu: &GpuResources,
+        rim: bool,
+        translucent_phase: bool,
+        runs: &[DepthRun<TranslucentKind>],
+    ) {
+        let sticks = if rim {
+            &gpu.cylinder_outlined_pipeline
+        } else {
+            &gpu.cylinder_pipeline
+        };
+        let spheres = if rim {
+            &gpu.sphere_outlined_pipeline
+        } else {
+            &gpu.sphere_pipeline
+        };
+        if !translucent_phase {
+            let draws = [
+                (
+                    gpu.bond_line_pipeline.get(true),
+                    &gpu.bond_line_buffer,
+                    4,
+                    gpu.bond_line_count,
+                ),
+                (
+                    gpu.atom_cross_pipeline.get(true),
+                    &gpu.atom_cross_buffer,
+                    6,
+                    gpu.atom_cross_count,
+                ),
+                (
+                    sticks.get(true),
+                    &gpu.stick_instance_buffer,
+                    CYLINDER_VERTICES,
+                    gpu.stick_instance_count,
+                ),
+                (
+                    spheres.get(true),
+                    &gpu.circles_instance_buffer,
+                    SPHERE_VERTICES,
+                    gpu.circles_instance_count,
+                ),
+            ];
+            for (pipeline, buffer, vertices, count) in draws {
+                if let (Some(buffer), true) = (buffer, count > 0) {
+                    pass.set_pipeline(pipeline);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..vertices, 0..count);
+                }
+            }
+            return;
+        }
+        let buffers = &gpu.translucent;
+        for run in runs {
+            let (pipeline, buffer, vertices) = match run.kind {
+                TranslucentKind::Line => (gpu.bond_line_pipeline.get(false), &buffers.lines, 4),
+                TranslucentKind::Cross => (gpu.atom_cross_pipeline.get(false), &buffers.crosses, 6),
+                TranslucentKind::Stick => (sticks.get(false), &buffers.sticks, CYLINDER_VERTICES),
+                TranslucentKind::Sphere => (spheres.get(false), &buffers.spheres, SPHERE_VERTICES),
+            };
+            if let Some(buffer) = buffer {
+                pass.set_pipeline(pipeline);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..vertices, run.start..run.end);
+            }
+        }
     }
 
     /// Whether a batch on `pipeline` draws its baked vertices at all.
@@ -1548,6 +1761,7 @@ impl OffscreenRenderer {
             geometry_revision: frame.geometry_revision,
             // BallOnly and Circles build the same instances.
             render_style: drawn_style(self.preference.render_style()),
+            per_atom: frame.atom_styles.is_some(),
         }
     }
 }
@@ -1556,7 +1770,7 @@ impl OffscreenRenderer {
 /// centre of projection of `view_proj` (column-major). Solved in `f64` so a
 /// far camera keeps its precision. `None` for a projection without a finite
 /// centre (orthographic) or a degenerate matrix.
-fn eye_from_view_proj(m: &[f32; 16]) -> Option<Vec3> {
+pub(crate) fn eye_from_view_proj(m: &[f32; 16]) -> Option<Vec3> {
     let row = |r: usize| {
         [
             m[r] as f64,
@@ -1886,6 +2100,7 @@ mod tests {
             let key = GeometryCacheKey {
                 geometry_revision: 7,
                 render_style,
+                per_atom: false,
             };
             renderer.geometry_cache_key = Some(key);
             renderer.set_outline(Some(Outline::default()));
