@@ -1,8 +1,6 @@
 //! Element radius lookup shared by bond inference and rendering.
 //!
-//! Radii are quoted in Ångström in the table below (that is how they are
-//! tabulated in the literature) and converted to the crate's nanometer
-//! convention on the way out.
+//! The table is in Ångström; results are in nanometers.
 
 use crate::ANGSTROM_TO_NM;
 
@@ -10,11 +8,7 @@ pub const BALL_STICK_ATOM_SCALE: f32 = 0.3;
 pub const BALL_STICK_SELECTED_ATOM_SCALE: f32 = 0.5;
 pub const DEFAULT_BOND_RADIUS_SCALE: f32 = 0.5;
 
-/// Return an approximate van der Waals radius in nanometers.
-///
-/// Matching is case-insensitive and allocation-free: this runs once per atom in
-/// every geometry rebuild and once per atom per ray pick, so the previous
-/// `to_ascii_uppercase()` cost a heap allocation per atom per frame.
+/// Return an approximate van der Waals radius in nanometers (case-insensitive).
 #[inline]
 pub fn vdw_radius(element: &str) -> f32 {
     let angstrom = match element.trim().as_bytes() {
@@ -48,9 +42,7 @@ pub fn ball_stick_radius(element: &str, selected: bool) -> f32 {
 
 /// Default BallStick bond radius, expressed relative to the visible H atom size.
 ///
-/// This is the radius the ball-and-stick style draws its sticks at, and the one
-/// [`crate::MoleculeViewer::pick`] ray-tests bonds against — the two must agree
-/// or bonds become clickable somewhere other than where they are drawn.
+/// Sticks are drawn and picked at this radius.
 #[inline]
 pub fn default_ball_stick_bond_radius() -> f32 {
     ball_stick_radius("H", false) * DEFAULT_BOND_RADIUS_SCALE

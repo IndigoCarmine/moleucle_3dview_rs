@@ -151,10 +151,8 @@ pub struct SphereImpostorInstance {
     pub color: [f32; 4],
 }
 
-/// One ray-traced cylinder: a solid rod of `radius` from `start` to `end`
-/// with flat caps, drawn by the renderer as an impostor (a camera-facing quad
-/// whose fragments intersect the exact cylinder) rather than as a triangle
-/// mesh. Positions and radius are in nanometers.
+/// One ray-traced, flat-capped cylinder of `radius` from `start` to `end`
+/// (nanometers).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CylinderImpostorInstance {
@@ -182,18 +180,12 @@ impl CylinderImpostorInstance {
 /// CPU-side geometry an [`crate::AdditionalRender`] contributes to a frame.
 ///
 /// `meshes` holds the distinct shapes and `entities` places, scales and colours
-/// them, so drawing a thousand identical spheres costs one mesh and a thousand
-/// small entities. [`Scene::unit_sphere_mesh`] and [`Scene::unit_cylinder_mesh`]
-/// exist to make that the easy path: they generate a unit primitive once per
-/// scene and hand back the same index on every subsequent call.
+/// them ([`Scene::unit_sphere_mesh`] and [`Scene::unit_cylinder_mesh`] reuse a
+/// unit primitive).
 ///
-/// Spheres and cylinders are better described exactly: `sphere_impostors` and
-/// `cylinder_impostors` are drawn ray-traced (perfectly round at any zoom,
-/// with exact per-pixel depth), which is what
-/// [`crate::AdditionalRender::add_sphere`] and
-/// [`crate::AdditionalRender::add_cylinder`] produce. A renderer that has no
-/// cylinder impostors of its own can call
-/// [`Scene::tessellate_cylinder_impostors`] to get them back as meshes.
+/// `sphere_impostors` and `cylinder_impostors` are drawn ray-traced; they are
+/// what [`crate::AdditionalRender::add_sphere`] and
+/// [`crate::AdditionalRender::add_cylinder`] produce.
 #[derive(Clone, Debug, Default)]
 pub struct Scene {
     pub meshes: Vec<Mesh>,
@@ -209,10 +201,6 @@ pub struct Scene {
 impl Scene {
     /// Index of a unit-radius sphere at this resolution, generating it on first
     /// use and reusing it afterwards.
-    ///
-    /// Overlays that draw many spheres previously built a fresh UV sphere per
-    /// sphere per frame — hundreds of vertices allocated and thrown away for
-    /// every highlighted atom, every frame.
     pub fn unit_sphere_mesh(&mut self, lat_segments: usize, lon_segments: usize) -> usize {
         let key = (lat_segments, lon_segments);
         if let Some((_, index)) = self.unit_spheres.iter().find(|(k, _)| *k == key) {
@@ -255,8 +243,7 @@ impl Scene {
     /// unit-cylinder mesh with `sides` radial segments, leaving
     /// `cylinder_impostors` itself untouched.
     ///
-    /// For renderers that draw overlay meshes but have no cylinder impostor
-    /// pipeline of their own; [`crate::OffscreenRenderer`] never calls it.
+    /// For renderers without a cylinder impostor pipeline.
     pub fn tessellate_cylinder_impostors(&mut self, sides: usize) {
         if self.cylinder_impostors.is_empty() {
             return;
