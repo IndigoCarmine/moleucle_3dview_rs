@@ -98,69 +98,135 @@ pub(super) struct GpuResources {
     pub(super) circles_quad_buffer: wgpu::Buffer,
     /// The molecule's atoms, one [`CircleInstance`] each, in every style but
     /// `Wireframe`.
-    pub(super) circles_instance_buffer: Option<wgpu::Buffer>,
-    pub(super) circles_instance_count: u32,
-    /// Allocated byte capacity of `circles_instance_buffer`, so trajectory
-    /// frames of equal size reuse it via `write_buffer` instead of reallocating.
-    pub(super) circles_instance_capacity: usize,
-    pub(super) bond_line_buffer: Option<wgpu::Buffer>,
-    pub(super) bond_line_count: u32,
-    pub(super) bond_line_capacity: usize,
-    pub(super) atom_cross_buffer: Option<wgpu::Buffer>,
-    pub(super) atom_cross_count: u32,
-    pub(super) atom_cross_capacity: usize,
+    pub(super) circles: InstanceBuffer,
+    pub(super) bond_lines: InstanceBuffer,
+    pub(super) atom_crosses: InstanceBuffer,
     /// The `BallStick` sticks, one [`CylinderInstance`] per drawn bond line.
-    pub(super) stick_instance_buffer: Option<wgpu::Buffer>,
-    pub(super) stick_instance_count: u32,
-    pub(super) stick_instance_capacity: usize,
+    pub(super) sticks: InstanceBuffer,
     /// The translucent part of a frame with per-atom styles, laid out back to
     /// front for the current view. Empty (and never allocated) otherwise.
     pub(super) translucent: TranslucentBuffers,
 }
 
-/// One growable instance buffer for each kind of translucent per-atom
-/// primitive.
-#[derive(Default)]
-pub(super) struct TranslucentBuffers {
-    pub(super) spheres: Option<wgpu::Buffer>,
-    pub(super) sphere_capacity: usize,
-    pub(super) sticks: Option<wgpu::Buffer>,
-    pub(super) stick_capacity: usize,
-    pub(super) lines: Option<wgpu::Buffer>,
-    pub(super) line_capacity: usize,
-    pub(super) crosses: Option<wgpu::Buffer>,
-    pub(super) cross_capacity: usize,
+/// The molecule's surface pipelines, with (`rim`) or without the outline.
+impl GpuResources {
+    pub(super) fn spheres(&self, rim: bool) -> &PipelineSet {
+        if rim {
+            &self.sphere_outlined_pipeline
+        } else {
+            &self.sphere_pipeline
+        }
+    }
+
+    pub(super) fn circles(&self, rim: bool) -> &PipelineSet {
+        if rim {
+            &self.circles_outlined_pipeline
+        } else {
+            &self.circles_pipeline
+        }
+    }
+
+    pub(super) fn cylinders(&self, rim: bool) -> &PipelineSet {
+        if rim {
+            &self.cylinder_outlined_pipeline
+        } else {
+            &self.cylinder_pipeline
+        }
+    }
 }
 
-/// Upload `data` into a persistent instance buffer, reusing the allocation
-/// when it fits. Returns the instance count.
-pub(super) fn upload_instances<T: bytemuck::Pod>(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    buffer: &mut Option<wgpu::Buffer>,
-    capacity_bytes: &mut usize,
-    label: &str,
-    data: &[T],
-) -> u32 {
-    if data.is_empty() {
-        return 0;
-    }
-    let bytes: &[u8] = bytemuck::cast_slice(data);
+/// One instance buffer for each kind of translucent per-atom primitive.
+#[derive(Default)]
+pub(super) struct TranslucentBuffers {
+    pub(super) spheres: InstanceBuffer,
+    pub(super) sticks: InstanceBuffer,
+    pub(super) lines: InstanceBuffer,
+    pub(super) crosses: InstanceBuffer,
+}
 
-    let fits = buffer.is_some() && bytes.len() <= *capacity_bytes;
-    if fits {
-        queue.write_buffer(buffer.as_ref().unwrap(), 0, bytes);
-    } else {
-        *buffer = Some(
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytes,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            }),
-        );
-        *capacity_bytes = bytes.len();
+/// A growable GPU instance buffer and the number of instances in it.
+#[derive(Default)]
+pub(super) struct InstanceBuffer {
+    pub(super) buffer: Option<wgpu::Buffer>,
+    capacity_bytes: usize,
+    pub(super) count: u32,
+}
+
+impl InstanceBuffer {
+    /// Upload `data`, reusing the allocation when it fits. Empty `data` keeps
+    /// the old buffer and sets the count to zero.
+    pub(super) fn upload<T: bytemuck::Pod>(
+        &mut self,
+        render_state: &egui_wgpu::RenderState,
+        label: &str,
+        data: &[T],
+    ) {
+        self.count = data.len() as u32;
+        if data.is_empty() {
+            return;
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(data);
+        match &self.buffer {
+            Some(buffer) if bytes.len() <= self.capacity_bytes => {
+                render_state.queue.write_buffer(buffer, 0, bytes);
+            }
+            _ => {
+                self.buffer = Some(render_state.device.create_buffer_init(
+                    &wgpu::util::BufferInitDescriptor {
+                        label: Some(label),
+                        contents: bytes,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    },
+                ));
+                self.capacity_bytes = bytes.len();
+            }
+        }
     }
-    data.len() as u32
+
+    /// Draw every instance as `vertices` vertices, the instances in vertex
+    /// buffer slot 0.
+    pub(super) fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        vertices: u32,
+    ) {
+        if self.count > 0 {
+            self.draw_range(pass, pipeline, vertices, 0..self.count);
+        }
+    }
+
+    /// Draw `instances` as `vertices` vertices each, the instances in vertex
+    /// buffer slot 0.
+    pub(super) fn draw_range(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        vertices: u32,
+        instances: std::ops::Range<u32>,
+    ) {
+        if let Some(buffer) = &self.buffer {
+            pass.set_pipeline(pipeline);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..vertices, instances);
+        }
+    }
+
+    /// Draw every instance as a `Circles` quad: `quad` in slot 0, the
+    /// instances in slot 1.
+    pub(super) fn draw_quads(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        quad: &wgpu::Buffer,
+    ) {
+        if let (Some(buffer), true) = (&self.buffer, self.count > 0) {
+            pass.set_pipeline(pipeline);
+            pass.set_vertex_buffer(0, quad.slice(..));
+            pass.set_vertex_buffer(1, buffer.slice(..));
+            pass.draw(0..6, 0..self.count);
+        }
+    }
 }
 
 pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
@@ -422,18 +488,10 @@ pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
         image_bind_group,
         image_stride,
         circles_quad_buffer,
-        circles_instance_buffer: None,
-        circles_instance_count: 0,
-        circles_instance_capacity: 0,
-        bond_line_buffer: None,
-        bond_line_count: 0,
-        bond_line_capacity: 0,
-        atom_cross_buffer: None,
-        atom_cross_count: 0,
-        atom_cross_capacity: 0,
-        stick_instance_buffer: None,
-        stick_instance_count: 0,
-        stick_instance_capacity: 0,
+        circles: InstanceBuffer::default(),
+        bond_lines: InstanceBuffer::default(),
+        atom_crosses: InstanceBuffer::default(),
+        sticks: InstanceBuffer::default(),
         translucent: TranslucentBuffers::default(),
     }
 }

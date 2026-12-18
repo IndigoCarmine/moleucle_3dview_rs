@@ -17,7 +17,8 @@ pub use lod::LodSettings;
 use crate::atom_radii::ball_stick_radius;
 use crate::atom_style::{AtomMode, DepthRun};
 use gpu::{
-    create_gpu_resources, upload_instances, GpuResources, CYLINDER_VERTICES, SPHERE_VERTICES,
+    create_gpu_resources, GpuResources, InstanceBuffer, TranslucentBuffers, CYLINDER_VERTICES,
+    SPHERE_VERTICES,
 };
 use render_styles::circles::{fill_circle_instances, fill_sphere_instances, CircleInstance};
 use render_styles::per_atom::{Kind as TranslucentKind, PerAtomGeometry, TranslucentOrder};
@@ -287,13 +288,7 @@ pub struct OffscreenRenderer {
     translucent_cache: Option<(u64, bool)>,
     /// The molecule's bounding sphere, keyed by geometry revision.
     molecule_bounds: Option<(u64, Vec3, f32)>,
-    // CPU scratch reused across frames.
-    scratch_circle_instances: Vec<CircleInstance>,
-    scratch_stick_instances: Vec<CylinderInstance>,
-    scratch_atom_colors: Vec<u32>,
-    scratch_bond_line_instances: Vec<BondLineInstance>,
-    scratch_atom_cross_instances: Vec<AtomCrossInstance>,
-    scratch_bonded_atoms: Vec<bool>,
+    scratch: MoleculeScratch,
     outline: Option<Outline>,
     /// Geometry of a frame with per-atom styles; empty otherwise.
     per_atom: PerAtomGeometry,
@@ -311,15 +306,9 @@ struct AdditionalBatch {
     vertices: Vec<Vertex>,
     cylinders: Vec<CylinderInstance>,
     pipeline: GpuPipeline,
-    vertex_buffer: Option<wgpu::Buffer>,
-    vertex_capacity: usize,
-    vertex_count: u32,
-    sphere_buffer: Option<wgpu::Buffer>,
-    sphere_capacity: usize,
-    sphere_count: u32,
-    cylinder_buffer: Option<wgpu::Buffer>,
-    cylinder_capacity: usize,
-    cylinder_count: u32,
+    gpu_vertices: InstanceBuffer,
+    gpu_spheres: InstanceBuffer,
+    gpu_cylinders: InstanceBuffer,
     /// World-space bounds of the geometry, folded into frustum culling.
     bounds: Option<(Vec3, Vec3)>,
     translucent: bool,
@@ -369,12 +358,7 @@ impl OffscreenRenderer {
             additional_batches: Vec::new(),
             translucent_cache: None,
             molecule_bounds: None,
-            scratch_circle_instances: Vec::new(),
-            scratch_stick_instances: Vec::new(),
-            scratch_atom_colors: Vec::new(),
-            scratch_bond_line_instances: Vec::new(),
-            scratch_atom_cross_instances: Vec::new(),
-            scratch_bonded_atoms: Vec::new(),
+            scratch: MoleculeScratch::default(),
             outline: None,
             per_atom: PerAtomGeometry::default(),
             translucent_order: TranslucentOrder::default(),
@@ -583,20 +567,6 @@ impl OffscreenRenderer {
         self.additional_batches.push(AdditionalBatch::default());
     }
 
-    /// The pipeline an overlay batch's baked vertices are drawn with, or
-    /// `None` when its [`GpuPipeline`] says it draws impostors only.
-    fn additional_vertex_pipeline(
-        gpu: &GpuResources,
-        pipeline: GpuPipeline,
-        depth_write: bool,
-    ) -> Option<&wgpu::RenderPipeline> {
-        match pipeline {
-            GpuPipeline::Triangles => Some(gpu.additional_pipeline.get(depth_write)),
-            GpuPipeline::Wireframe => Some(gpu.wire_pipeline.get(depth_write)),
-            GpuPipeline::SphereImpostor | GpuPipeline::CylinderImpostor => None,
-        }
-    }
-
     pub fn render_frame_with_state(
         &mut self,
         render_state: &egui_wgpu::RenderState,
@@ -610,391 +580,50 @@ impl OffscreenRenderer {
             .depth_texture
             .as_ref()
             .ok_or_else(|| "Offscreen depth texture is not initialized".to_string())?;
-
         let color_view = color_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let render_style = drawn_style(self.preference.render_style());
-        // Per-atom frames are built by `PerAtomGeometry` and drawn by
-        // `draw_per_atom` instead of the global style's builders.
-        let per_atom = frame.atom_styles.is_some() && frame.molecule.is_some();
-        let use_lines = !per_atom && matches!(render_style, RenderStyle::Wireframe);
-        let use_sticks = !per_atom && matches!(render_style, RenderStyle::BallStick);
-        let circles = !per_atom && matches!(render_style, RenderStyle::Circles);
-
-        // Instances don't depend on the camera: rebuild them only on a cache miss.
-        let cache_key = self.build_geometry_cache_key(frame);
-        let cache_miss = self.geometry_cache_key != Some(cache_key);
-        let rebuild_spheres = !per_atom && !use_lines && cache_miss;
-        let rebuild_sticks = use_sticks && cache_miss;
-        let rebuild_lines = use_lines && cache_miss;
-        let rebuild_per_atom = per_atom && cache_miss;
-        let molecule_translucent = !per_atom && self.molecule_translucency(frame);
-        let rim = if per_atom {
-            // Some atoms may have surfaces whatever the global style is.
-            self.outline.is_some_and(|o| o.is_visible())
-        } else {
-            outline_rim(self.outline, render_style)
-        };
-        let eye = eye_from_view_proj(&frame.view_proj)
-            .or(frame.camera_position)
-            .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
-
-        if rebuild_per_atom {
-            self.per_atom
-                .fill(frame, AtomMode::from_render_style(render_style));
+        let plan = self.plan_frame(frame);
+        let sort_translucent = self.build_molecule_geometry(frame, &plan);
+        for (overlay, batch) in self
+            .additional_renders
+            .iter()
+            .zip(&mut self.additional_batches)
+        {
+            batch.rebuild(overlay.as_ref(), frame);
         }
-        // A still frame reuses the last back-to-front order.
-        let has_translucent = per_atom && self.per_atom.has_translucent();
-        let order_key = (frame.geometry_revision, frame.view_proj.map(f32::to_bits));
-        let sort_translucent =
-            has_translucent && (rebuild_per_atom || self.translucent_order_key != Some(order_key));
-        if sort_translucent {
-            self.translucent_order
-                .sort(&self.per_atom, eye, frame.camera_forward.to_normalized());
-            self.translucent_order_key = Some(order_key);
-        }
-
-        let mut circle_scratch = std::mem::take(&mut self.scratch_circle_instances);
-        let mut stick_scratch = std::mem::take(&mut self.scratch_stick_instances);
-        let mut color_scratch = std::mem::take(&mut self.scratch_atom_colors);
-        let mut bond_line_scratch = std::mem::take(&mut self.scratch_bond_line_instances);
-        let mut cross_scratch = std::mem::take(&mut self.scratch_atom_cross_instances);
-        let mut bonded_scratch = std::mem::take(&mut self.scratch_bonded_atoms);
-        if rebuild_spheres {
-            Self::fill_impostor_instances(&mut circle_scratch, render_style, frame);
-        }
-        if rebuild_sticks {
-            // An opaque stick is trimmed to what can be seen outside its
-            // balls; through a translucent ball the whole stick shows.
-            fill_stick_instances(
-                &mut stick_scratch,
-                &mut color_scratch,
-                frame,
-                !molecule_translucent,
-            );
-        }
-        if rebuild_lines {
-            Self::fill_line_instances(
-                &mut bond_line_scratch,
-                &mut cross_scratch,
-                &mut bonded_scratch,
-                frame,
-            );
-        }
-
-        for (index, additional) in self.additional_renders.iter().enumerate() {
-            let batch = &mut self.additional_batches[index];
-
-            // An unchanged revision keeps the retained buffers.
-            let revision = additional.revision(frame);
-            if batch.built && revision.is_some() && revision == batch.revision {
-                continue;
-            }
-            batch.revision = revision;
-            batch.built = true;
-            batch.needs_upload = true;
-
-            batch.scene.clear();
-            additional.update_scene(&mut batch.scene, frame);
-            batch.pipeline = additional.gpu_pipeline();
-
-            batch.vertices.clear();
-            append_scene_triangles(&batch.scene, &mut batch.vertices, MAX_RENDER_VERTICES);
-
-            batch.cylinders.clear();
-            batch
-                .cylinders
-                .extend(batch.scene.cylinder_impostors.iter().map(|c| {
-                    let color = pack_rgba(c.color);
-                    CylinderInstance {
-                        a: c.start,
-                        radius: c.radius,
-                        b: c.end,
-                        split: 0.0,
-                        color_a: color,
-                        color_b: color,
-                    }
-                }));
-
-            let vertices: &[Vertex] = if Self::additional_vertex_pipeline_draws(batch.pipeline) {
-                &batch.vertices
-            } else {
-                &[]
-            };
-            let spheres = &batch.scene.sphere_impostors;
-            let cylinders = &batch.scene.cylinder_impostors;
-            let vec3 = |p: [f32; 3]| Vec3::new(p[0], p[1], p[2]);
-            let around = move |center: [f32; 3], radius: f32| {
-                let radius = Vec3::new(radius, radius, radius);
-                [vec3(center) - radius, vec3(center) + radius]
-            };
-            let bounds = bounds_of(
-                vertices
-                    .iter()
-                    .map(|v| vec3(v.position))
-                    .chain(spheres.iter().flat_map(|s| around(s.center, s.radius)))
-                    .chain(cylinders.iter().flat_map(|c| {
-                        [c.start, c.end]
-                            .into_iter()
-                            .flat_map(move |end| around(end, c.radius))
-                    })),
-            );
-            let translucent = vertices.iter().any(|v| v.color[3] < 1.0)
-                || spheres.iter().any(|s| s.color[3] < 1.0)
-                || cylinders.iter().any(|c| c.color[3] < 1.0);
-            batch.bounds = bounds;
-            batch.translucent = translucent;
-        }
-
-        // Needs `&mut self`, so before `gpu` is borrowed.
         let cull_sphere = frame
             .periodic_images
             .filter(|images| images.len() > 1)
             .and_then(|_| self.frame_bounding_sphere(frame));
+        let uniforms = self.uniforms(frame, &plan);
 
         let gpu = self
             .gpu
             .as_mut()
             .ok_or_else(|| "Offscreen GPU resources are not initialized".to_string())?;
-
-        if rebuild_spheres {
-            gpu.circles_instance_count = upload_instances(
-                &render_state.device,
-                &render_state.queue,
-                &mut gpu.circles_instance_buffer,
-                &mut gpu.circles_instance_capacity,
-                "offscreen-circles-instance-buffer",
-                &circle_scratch,
-            );
-            self.geometry_cache_key = Some(cache_key);
-        }
-
-        if rebuild_sticks {
-            gpu.stick_instance_count = upload_instances(
-                &render_state.device,
-                &render_state.queue,
-                &mut gpu.stick_instance_buffer,
-                &mut gpu.stick_instance_capacity,
-                "offscreen-stick-instance-buffer",
-                &stick_scratch,
-            );
-            self.geometry_cache_key = Some(cache_key);
-        }
-
-        if rebuild_per_atom {
-            let geometry = &self.per_atom;
-            let (device, queue) = (&render_state.device, &render_state.queue);
-            gpu.circles_instance_count = upload_instances(
-                device,
-                queue,
-                &mut gpu.circles_instance_buffer,
-                &mut gpu.circles_instance_capacity,
-                "offscreen-circles-instance-buffer",
-                &geometry.spheres,
-            );
-            gpu.stick_instance_count = upload_instances(
-                device,
-                queue,
-                &mut gpu.stick_instance_buffer,
-                &mut gpu.stick_instance_capacity,
-                "offscreen-stick-instance-buffer",
-                &geometry.sticks,
-            );
-            gpu.bond_line_count = upload_instances(
-                device,
-                queue,
-                &mut gpu.bond_line_buffer,
-                &mut gpu.bond_line_capacity,
-                "offscreen-bond-line-buffer",
-                &geometry.lines,
-            );
-            gpu.atom_cross_count = upload_instances(
-                device,
-                queue,
-                &mut gpu.atom_cross_buffer,
-                &mut gpu.atom_cross_capacity,
-                "offscreen-atom-cross-buffer",
-                &geometry.crosses,
-            );
-            self.geometry_cache_key = Some(cache_key);
-        }
-
+        upload_molecule(gpu, render_state, &plan, &self.scratch, &self.per_atom);
         if sort_translucent {
-            let order = &self.translucent_order;
-            let (device, queue) = (&render_state.device, &render_state.queue);
-            let buffers = &mut gpu.translucent;
-            upload_instances(
-                device,
-                queue,
-                &mut buffers.spheres,
-                &mut buffers.sphere_capacity,
-                "offscreen-translucent-sphere-buffer",
-                &order.spheres,
-            );
-            upload_instances(
-                device,
-                queue,
-                &mut buffers.sticks,
-                &mut buffers.stick_capacity,
-                "offscreen-translucent-stick-buffer",
-                &order.sticks,
-            );
-            upload_instances(
-                device,
-                queue,
-                &mut buffers.lines,
-                &mut buffers.line_capacity,
-                "offscreen-translucent-line-buffer",
-                &order.lines,
-            );
-            upload_instances(
-                device,
-                queue,
-                &mut buffers.crosses,
-                &mut buffers.cross_capacity,
-                "offscreen-translucent-cross-buffer",
-                &order.crosses,
-            );
+            upload_translucent(&mut gpu.translucent, render_state, &self.translucent_order);
         }
-        let translucent_runs: &[DepthRun<TranslucentKind>] = if has_translucent {
-            &self.translucent_order.runs
-        } else {
-            &[]
-        };
-
-        if rebuild_lines {
-            gpu.bond_line_count = upload_instances(
-                &render_state.device,
-                &render_state.queue,
-                &mut gpu.bond_line_buffer,
-                &mut gpu.bond_line_capacity,
-                "offscreen-bond-line-buffer",
-                &bond_line_scratch,
-            );
-            gpu.atom_cross_count = upload_instances(
-                &render_state.device,
-                &render_state.queue,
-                &mut gpu.atom_cross_buffer,
-                &mut gpu.atom_cross_capacity,
-                "offscreen-atom-cross-buffer",
-                &cross_scratch,
-            );
-            self.geometry_cache_key = Some(cache_key);
+        if plan.cache_miss {
+            self.geometry_cache_key = Some(plan.cache_key);
         }
-
         for batch in &mut self.additional_batches {
-            if !batch.needs_upload {
-                continue;
-            }
-            batch.needs_upload = false;
-
-            batch.vertex_count = if batch.vertices.is_empty()
-                || !Self::additional_vertex_pipeline_draws(batch.pipeline)
-            {
-                0
-            } else {
-                upload_instances(
-                    &render_state.device,
-                    &render_state.queue,
-                    &mut batch.vertex_buffer,
-                    &mut batch.vertex_capacity,
-                    "offscreen-additional-vertex-buffer",
-                    &batch.vertices,
-                )
-            };
-
-            batch.sphere_count = upload_instances(
-                &render_state.device,
-                &render_state.queue,
-                &mut batch.sphere_buffer,
-                &mut batch.sphere_capacity,
-                "offscreen-additional-sphere-instance-buffer",
-                &batch.scene.sphere_impostors,
-            );
-
-            batch.cylinder_count = upload_instances(
-                &render_state.device,
-                &render_state.queue,
-                &mut batch.cylinder_buffer,
-                &mut batch.cylinder_capacity,
-                "offscreen-additional-cylinder-instance-buffer",
-                &batch.cylinders,
-            );
+            batch.upload(render_state);
         }
+        let gpu = &*gpu;
 
-        let focal = 1.0 / (frame.fov_y * 0.5).tan();
-        let (outline_px, outline_color) = outline_uniforms(self.outline.filter(|_| rim));
-        let uniforms = Uniforms {
-            view_proj: frame.view_proj,
-            viewport: [self.width as f32, self.height as f32],
-            focal,
-            outline_px,
-            outline_color,
-            camera_right: [
-                frame.camera_right.x,
-                frame.camera_right.y,
-                frame.camera_right.z,
-                0.0,
-            ],
-            camera_up: [frame.camera_up.x, frame.camera_up.y, frame.camera_up.z, 0.0],
-            camera_forward: [
-                frame.camera_forward.x,
-                frame.camera_forward.y,
-                frame.camera_forward.z,
-                0.0,
-            ],
-            eye: [
-                eye.x,
-                eye.y,
-                eye.z,
-                pixels_per_unit(&frame.view_proj, self.height as f32),
-            ],
-            eye_clip: transform_point(&frame.view_proj, eye),
-        };
         render_state
             .queue
             .write_buffer(&gpu.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
-
-        // One aligned uniform slot per periodic image that survives frustum
-        // culling; every image replays the same uploaded geometry.
-        let image_offsets: Vec<u32> = {
-            let translations: Vec<Vec3> = frame
-                .periodic_images
-                .map(|images| images.translations().collect())
-                .unwrap_or_else(|| vec![Vec3::new(0.0, 0.0, 0.0)]);
-
-            let cull = cull_sphere.map(|(center, radius)| {
-                (
-                    crate::frustum::Frustum::from_view_proj(&frame.view_proj),
-                    center,
-                    radius,
-                )
-            });
-
-            translations
-                .iter()
-                .filter(|translation| match &cull {
-                    Some((frustum, center, radius)) => {
-                        frustum.intersects_sphere(*center + **translation, *radius)
-                    }
-                    None => true,
-                })
-                .enumerate()
-                .map(|(index, translation)| {
-                    let offset = index as u32 * gpu.image_stride;
-                    render_state.queue.write_buffer(
-                        &gpu.image_buffer,
-                        offset as u64,
-                        bytemuck::bytes_of(&gpu::ImageUniform {
-                            translation: [translation.x, translation.y, translation.z],
-                            _pad: 0.0,
-                        }),
-                    );
-                    offset
-                })
-                .collect()
-        };
+        let image_offsets = write_image_offsets(gpu, render_state, frame, cull_sphere);
+        let translucent_runs: &[DepthRun<TranslucentKind>] =
+            if plan.per_atom && self.per_atom.has_translucent() {
+                &self.translucent_order.runs
+            } else {
+                &[]
+            };
 
         let mut encoder =
             render_state
@@ -1002,259 +631,130 @@ impl OffscreenRenderer {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("offscreen-render-encoder"),
                 });
-
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("offscreen-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: frame.clear_color[0] as f64,
-                            g: frame.clear_color[1] as f64,
-                            b: frame.clear_color[2] as f64,
-                            a: frame.clear_color[3] as f64,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            // Every opaque draw (depth write) before every translucent one
-            // (depth test only). Translucent draws are not sorted among
-            // themselves, except per-atom geometry.
+            let mut pass = begin_pass(&mut encoder, &color_view, &depth_view, frame.clear_color);
             pass.set_bind_group(0, &gpu.uniform_bind_group, &[]);
-
-            // Overlay spheres use the molecule's sphere pipeline, so a
-            // highlight and its atom share one depth mapping.
-            let overlay_spheres = |depth_write: bool| {
-                if circles {
-                    gpu.circles_pipeline.get(depth_write)
-                } else {
-                    gpu.sphere_pipeline.get(depth_write)
-                }
-            };
-
-            // Images inside phases, so opaque-before-translucent holds across
-            // the whole tiling.
+            // Every opaque draw (depth write) before every translucent one
+            // (depth test only), across the whole periodic tiling. Translucent
+            // draws are not sorted among themselves, except per-atom geometry.
             for translucent_phase in [false, true] {
                 for &image_offset in &image_offsets {
                     pass.set_bind_group(1, &gpu.image_bind_group, &[image_offset]);
-                    if per_atom {
-                        Self::draw_per_atom(
+                    if plan.per_atom {
+                        draw_per_atom(
                             &mut pass,
                             gpu,
-                            rim,
+                            plan.rim,
                             translucent_phase,
                             translucent_runs,
                         );
-                    } else if molecule_translucent == translucent_phase {
-                        let depth_write = !molecule_translucent;
-
-                        if use_lines {
-                            if gpu.bond_line_count > 0 {
-                                if let Some(buffer) = &gpu.bond_line_buffer {
-                                    pass.set_pipeline(gpu.bond_line_pipeline.get(depth_write));
-                                    pass.set_vertex_buffer(0, buffer.slice(..));
-                                    pass.draw(0..4, 0..gpu.bond_line_count);
-                                }
-                            }
-                            if gpu.atom_cross_count > 0 {
-                                if let Some(buffer) = &gpu.atom_cross_buffer {
-                                    pass.set_pipeline(gpu.atom_cross_pipeline.get(depth_write));
-                                    pass.set_vertex_buffer(0, buffer.slice(..));
-                                    pass.draw(0..6, 0..gpu.atom_cross_count);
-                                }
-                            }
-                        } else {
-                            // Sticks before balls: a translucent molecule
-                            // blends in this order.
-                            if use_sticks && gpu.stick_instance_count > 0 {
-                                if let Some(buffer) = &gpu.stick_instance_buffer {
-                                    let sticks = if rim {
-                                        &gpu.cylinder_outlined_pipeline
-                                    } else {
-                                        &gpu.cylinder_pipeline
-                                    };
-                                    pass.set_pipeline(sticks.get(depth_write));
-                                    pass.set_vertex_buffer(0, buffer.slice(..));
-                                    pass.draw(0..CYLINDER_VERTICES, 0..gpu.stick_instance_count);
-                                }
-                            }
-                            if gpu.circles_instance_count > 0 {
-                                if let Some(buffer) = &gpu.circles_instance_buffer {
-                                    if circles {
-                                        let pipeline = if rim {
-                                            &gpu.circles_outlined_pipeline
-                                        } else {
-                                            &gpu.circles_pipeline
-                                        };
-                                        pass.set_pipeline(pipeline.get(depth_write));
-                                        pass.set_vertex_buffer(
-                                            0,
-                                            gpu.circles_quad_buffer.slice(..),
-                                        );
-                                        pass.set_vertex_buffer(1, buffer.slice(..));
-                                        pass.draw(0..6, 0..gpu.circles_instance_count);
-                                    } else {
-                                        let pipeline = if rim {
-                                            &gpu.sphere_outlined_pipeline
-                                        } else {
-                                            &gpu.sphere_pipeline
-                                        };
-                                        pass.set_pipeline(pipeline.get(depth_write));
-                                        pass.set_vertex_buffer(0, buffer.slice(..));
-                                        pass.draw(
-                                            0..SPHERE_VERTICES,
-                                            0..gpu.circles_instance_count,
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                    } else if plan.molecule_translucent == translucent_phase {
+                        draw_molecule(&mut pass, gpu, &plan);
                     }
-
                     for batch in &self.additional_batches {
-                        if batch.translucent != translucent_phase {
-                            continue;
-                        }
-                        let depth_write = !batch.translucent;
-
-                        if batch.vertex_count > 0 {
-                            if let (Some(vertex_buffer), Some(pipeline)) = (
-                                &batch.vertex_buffer,
-                                Self::additional_vertex_pipeline(gpu, batch.pipeline, depth_write),
-                            ) {
-                                pass.set_pipeline(pipeline);
-                                pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-                                pass.draw(0..batch.vertex_count, 0..1);
-                            }
-                        }
-
-                        if batch.cylinder_count > 0 {
-                            if let Some(buffer) = &batch.cylinder_buffer {
-                                pass.set_pipeline(gpu.cylinder_overlay_pipeline.get(depth_write));
-                                pass.set_vertex_buffer(0, buffer.slice(..));
-                                pass.draw(0..CYLINDER_VERTICES, 0..batch.cylinder_count);
-                            }
-                        }
-
-                        if batch.sphere_count > 0 {
-                            if let Some(sphere_buffer) = &batch.sphere_buffer {
-                                pass.set_pipeline(overlay_spheres(depth_write));
-                                if circles {
-                                    pass.set_vertex_buffer(0, gpu.circles_quad_buffer.slice(..));
-                                    pass.set_vertex_buffer(1, sphere_buffer.slice(..));
-                                    pass.draw(0..6, 0..batch.sphere_count);
-                                } else {
-                                    pass.set_vertex_buffer(0, sphere_buffer.slice(..));
-                                    pass.draw(0..SPHERE_VERTICES, 0..batch.sphere_count);
-                                }
-                            }
+                        if batch.translucent == translucent_phase {
+                            batch.draw(&mut pass, gpu, plan.circles);
                         }
                     }
                 }
             }
         }
-
         render_state.queue.submit(std::iter::once(encoder.finish()));
-
-        self.scratch_circle_instances = circle_scratch;
-        self.scratch_stick_instances = stick_scratch;
-        self.scratch_atom_colors = color_scratch;
-        self.scratch_bond_line_instances = bond_line_scratch;
-        self.scratch_atom_cross_instances = cross_scratch;
-        self.scratch_bonded_atoms = bonded_scratch;
         Ok(())
     }
 
-    /// Draw a per-atom frame's molecule: the opaque part writing depth, or the
-    /// translucent part back to front (`runs`) without depth writes.
-    fn draw_per_atom(
-        pass: &mut wgpu::RenderPass<'_>,
-        gpu: &GpuResources,
-        rim: bool,
-        translucent_phase: bool,
-        runs: &[DepthRun<TranslucentKind>],
-    ) {
-        let sticks = if rim {
-            &gpu.cylinder_outlined_pipeline
-        } else {
-            &gpu.cylinder_pipeline
-        };
-        let spheres = if rim {
-            &gpu.sphere_outlined_pipeline
-        } else {
-            &gpu.sphere_pipeline
-        };
-        if !translucent_phase {
-            let draws = [
-                (
-                    gpu.bond_line_pipeline.get(true),
-                    &gpu.bond_line_buffer,
-                    4,
-                    gpu.bond_line_count,
-                ),
-                (
-                    gpu.atom_cross_pipeline.get(true),
-                    &gpu.atom_cross_buffer,
-                    6,
-                    gpu.atom_cross_count,
-                ),
-                (
-                    sticks.get(true),
-                    &gpu.stick_instance_buffer,
-                    CYLINDER_VERTICES,
-                    gpu.stick_instance_count,
-                ),
-                (
-                    spheres.get(true),
-                    &gpu.circles_instance_buffer,
-                    SPHERE_VERTICES,
-                    gpu.circles_instance_count,
-                ),
-            ];
-            for (pipeline, buffer, vertices, count) in draws {
-                if let (Some(buffer), true) = (buffer, count > 0) {
-                    pass.set_pipeline(pipeline);
-                    pass.set_vertex_buffer(0, buffer.slice(..));
-                    pass.draw(0..vertices, 0..count);
-                }
-            }
-            return;
-        }
-        let buffers = &gpu.translucent;
-        for run in runs {
-            let (pipeline, buffer, vertices) = match run.kind {
-                TranslucentKind::Line => (gpu.bond_line_pipeline.get(false), &buffers.lines, 4),
-                TranslucentKind::Cross => (gpu.atom_cross_pipeline.get(false), &buffers.crosses, 6),
-                TranslucentKind::Stick => (sticks.get(false), &buffers.sticks, CYLINDER_VERTICES),
-                TranslucentKind::Sphere => (spheres.get(false), &buffers.spheres, SPHERE_VERTICES),
-            };
-            if let Some(buffer) = buffer {
-                pass.set_pipeline(pipeline);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..vertices, run.start..run.end);
-            }
+    /// Decide what this frame draws and which instances it rebuilds.
+    fn plan_frame(&mut self, frame: &RenderFrameState<'_>) -> FramePlan {
+        let render_style = drawn_style(self.preference.render_style());
+        let per_atom = frame.atom_styles.is_some() && frame.molecule.is_some();
+        let cache_key = self.build_geometry_cache_key(frame);
+        FramePlan {
+            render_style,
+            per_atom,
+            use_lines: !per_atom && matches!(render_style, RenderStyle::Wireframe),
+            use_sticks: !per_atom && matches!(render_style, RenderStyle::BallStick),
+            circles: !per_atom && matches!(render_style, RenderStyle::Circles),
+            cache_key,
+            cache_miss: self.geometry_cache_key != Some(cache_key),
+            molecule_translucent: !per_atom && self.molecule_translucency(frame),
+            rim: if per_atom {
+                // Some atoms may have surfaces whatever the global style is.
+                self.outline.is_some_and(|o| o.is_visible())
+            } else {
+                outline_rim(self.outline, render_style)
+            },
+            eye: eye_from_view_proj(&frame.view_proj)
+                .or(frame.camera_position)
+                .unwrap_or(Vec3::new(0.0, 0.0, 0.0)),
         }
     }
 
-    /// Whether a batch on `pipeline` draws its baked vertices at all.
-    fn additional_vertex_pipeline_draws(pipeline: GpuPipeline) -> bool {
-        matches!(pipeline, GpuPipeline::Triangles | GpuPipeline::Wireframe)
+    /// Rebuild the molecule's CPU instances the plan asks for, and re-sort the
+    /// per-atom translucent part when the view or the geometry changed (a
+    /// still frame reuses the last order). Returns whether it was re-sorted.
+    fn build_molecule_geometry(&mut self, frame: &RenderFrameState<'_>, plan: &FramePlan) -> bool {
+        if plan.rebuild_per_atom() {
+            self.per_atom
+                .fill(frame, AtomMode::from_render_style(plan.render_style));
+        }
+        let order_key = (frame.geometry_revision, frame.view_proj.map(f32::to_bits));
+        let sort_translucent = plan.per_atom
+            && self.per_atom.has_translucent()
+            && (plan.rebuild_per_atom() || self.translucent_order_key != Some(order_key));
+        if sort_translucent {
+            self.translucent_order.sort(
+                &self.per_atom,
+                plan.eye,
+                frame.camera_forward.to_normalized(),
+            );
+            self.translucent_order_key = Some(order_key);
+        }
+
+        let scratch = &mut self.scratch;
+        if plan.rebuild_spheres() {
+            Self::fill_impostor_instances(&mut scratch.circles, plan.render_style, frame);
+        }
+        if plan.rebuild_sticks() {
+            // Opaque balls hide the stick ends inside them.
+            fill_stick_instances(
+                &mut scratch.sticks,
+                &mut scratch.atom_colors,
+                frame,
+                !plan.molecule_translucent,
+            );
+        }
+        if plan.rebuild_lines() {
+            Self::fill_line_instances(
+                &mut scratch.bond_lines,
+                &mut scratch.crosses,
+                &mut scratch.bonded,
+                frame,
+            );
+        }
+        sort_translucent
+    }
+
+    fn uniforms(&self, frame: &RenderFrameState<'_>, plan: &FramePlan) -> Uniforms {
+        let (outline_px, outline_color) = outline_uniforms(self.outline.filter(|_| plan.rim));
+        let eye = plan.eye;
+        let v4 = |v: Vec3| [v.x, v.y, v.z, 0.0];
+        Uniforms {
+            view_proj: frame.view_proj,
+            viewport: [self.width as f32, self.height as f32],
+            focal: 1.0 / (frame.fov_y * 0.5).tan(),
+            outline_px,
+            outline_color,
+            camera_right: v4(frame.camera_right),
+            camera_up: v4(frame.camera_up),
+            camera_forward: v4(frame.camera_forward),
+            eye: [
+                eye.x,
+                eye.y,
+                eye.z,
+                pixels_per_unit(&frame.view_proj, self.height as f32),
+            ],
+            eye_clip: transform_point(&frame.view_proj, eye),
+        }
     }
 
     pub fn render_frame(
@@ -1527,6 +1027,381 @@ impl OffscreenRenderer {
             render_style: drawn_style(self.preference.render_style()),
             per_atom: frame.atom_styles.is_some(),
         }
+    }
+}
+
+/// What one frame draws, decided before anything is built.
+#[derive(Clone, Copy)]
+struct FramePlan {
+    /// The style the frame is drawn in ([`drawn_style`]).
+    render_style: RenderStyle,
+    /// Per-atom styles: built by `PerAtomGeometry` and drawn by
+    /// [`draw_per_atom`] instead of the global style's builders.
+    per_atom: bool,
+    use_lines: bool,
+    use_sticks: bool,
+    circles: bool,
+    cache_key: GeometryCacheKey,
+    /// Instances don't depend on the camera: rebuild them only on a miss.
+    cache_miss: bool,
+    molecule_translucent: bool,
+    rim: bool,
+    eye: Vec3,
+}
+
+impl FramePlan {
+    fn rebuild_spheres(&self) -> bool {
+        !self.per_atom && !self.use_lines && self.cache_miss
+    }
+
+    fn rebuild_sticks(&self) -> bool {
+        self.use_sticks && self.cache_miss
+    }
+
+    fn rebuild_lines(&self) -> bool {
+        self.use_lines && self.cache_miss
+    }
+
+    fn rebuild_per_atom(&self) -> bool {
+        self.per_atom && self.cache_miss
+    }
+}
+
+/// CPU instance scratch for the global styles, reused across frames.
+#[derive(Default)]
+struct MoleculeScratch {
+    circles: Vec<CircleInstance>,
+    sticks: Vec<CylinderInstance>,
+    /// Per-atom packed colours the sticks are coloured from.
+    atom_colors: Vec<u32>,
+    bond_lines: Vec<BondLineInstance>,
+    crosses: Vec<AtomCrossInstance>,
+    /// Whether each atom has a visible bond.
+    bonded: Vec<bool>,
+}
+
+/// Upload the molecule instances `plan` rebuilt.
+fn upload_molecule(
+    gpu: &mut GpuResources,
+    render_state: &egui_wgpu::RenderState,
+    plan: &FramePlan,
+    scratch: &MoleculeScratch,
+    per_atom: &PerAtomGeometry,
+) {
+    const CIRCLES: &str = "offscreen-circles-instance-buffer";
+    const STICKS: &str = "offscreen-stick-instance-buffer";
+    const LINES: &str = "offscreen-bond-line-buffer";
+    const CROSSES: &str = "offscreen-atom-cross-buffer";
+    if plan.rebuild_spheres() {
+        gpu.circles.upload(render_state, CIRCLES, &scratch.circles);
+    }
+    if plan.rebuild_sticks() {
+        gpu.sticks.upload(render_state, STICKS, &scratch.sticks);
+    }
+    if plan.rebuild_per_atom() {
+        gpu.circles.upload(render_state, CIRCLES, &per_atom.spheres);
+        gpu.sticks.upload(render_state, STICKS, &per_atom.sticks);
+        gpu.bond_lines.upload(render_state, LINES, &per_atom.lines);
+        gpu.atom_crosses
+            .upload(render_state, CROSSES, &per_atom.crosses);
+    }
+    if plan.rebuild_lines() {
+        gpu.bond_lines
+            .upload(render_state, LINES, &scratch.bond_lines);
+        gpu.atom_crosses
+            .upload(render_state, CROSSES, &scratch.crosses);
+    }
+}
+
+/// Upload the per-atom translucent primitives in their back-to-front order.
+fn upload_translucent(
+    buffers: &mut TranslucentBuffers,
+    render_state: &egui_wgpu::RenderState,
+    order: &TranslucentOrder,
+) {
+    let rs = render_state;
+    buffers
+        .spheres
+        .upload(rs, "offscreen-translucent-sphere-buffer", &order.spheres);
+    buffers
+        .sticks
+        .upload(rs, "offscreen-translucent-stick-buffer", &order.sticks);
+    buffers
+        .lines
+        .upload(rs, "offscreen-translucent-line-buffer", &order.lines);
+    buffers
+        .crosses
+        .upload(rs, "offscreen-translucent-cross-buffer", &order.crosses);
+}
+
+/// Write one aligned translation slot per periodic image that survives
+/// frustum culling against `cull_sphere`, and return their offsets.
+fn write_image_offsets(
+    gpu: &GpuResources,
+    render_state: &egui_wgpu::RenderState,
+    frame: &RenderFrameState<'_>,
+    cull_sphere: Option<(Vec3, f32)>,
+) -> Vec<u32> {
+    let translations: Vec<Vec3> = frame
+        .periodic_images
+        .map(|images| images.translations().collect())
+        .unwrap_or_else(|| vec![Vec3::new(0.0, 0.0, 0.0)]);
+    let cull = cull_sphere.map(|(center, radius)| {
+        let frustum = crate::frustum::Frustum::from_view_proj(&frame.view_proj);
+        (frustum, center, radius)
+    });
+    translations
+        .iter()
+        .filter(|&&translation| match &cull {
+            Some((frustum, center, radius)) => {
+                frustum.intersects_sphere(*center + translation, *radius)
+            }
+            None => true,
+        })
+        .enumerate()
+        .map(|(index, translation)| {
+            let offset = index as u32 * gpu.image_stride;
+            render_state.queue.write_buffer(
+                &gpu.image_buffer,
+                offset as u64,
+                bytemuck::bytes_of(&gpu::ImageUniform {
+                    translation: [translation.x, translation.y, translation.z],
+                    _pad: 0.0,
+                }),
+            );
+            offset
+        })
+        .collect()
+}
+
+/// Open the frame's one render pass, clearing colour to `clear_color` and
+/// depth to 1.
+fn begin_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    color_view: &'a wgpu::TextureView,
+    depth_view: &'a wgpu::TextureView,
+    clear_color: [f32; 4],
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("offscreen-pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: color_view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color {
+                    r: clear_color[0] as f64,
+                    g: clear_color[1] as f64,
+                    b: clear_color[2] as f64,
+                    a: clear_color[3] as f64,
+                }),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth_view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+/// Draw the molecule in its global style.
+fn draw_molecule(pass: &mut wgpu::RenderPass<'_>, gpu: &GpuResources, plan: &FramePlan) {
+    let depth_write = !plan.molecule_translucent;
+    if plan.use_lines {
+        gpu.bond_lines
+            .draw(pass, gpu.bond_line_pipeline.get(depth_write), 4);
+        gpu.atom_crosses
+            .draw(pass, gpu.atom_cross_pipeline.get(depth_write), 6);
+        return;
+    }
+    // Sticks before balls: a translucent molecule blends in this order.
+    if plan.use_sticks {
+        let pipeline = gpu.cylinders(plan.rim).get(depth_write);
+        gpu.sticks.draw(pass, pipeline, CYLINDER_VERTICES);
+    }
+    if plan.circles {
+        let pipeline = gpu.circles(plan.rim).get(depth_write);
+        gpu.circles
+            .draw_quads(pass, pipeline, &gpu.circles_quad_buffer);
+    } else {
+        let pipeline = gpu.spheres(plan.rim).get(depth_write);
+        gpu.circles.draw(pass, pipeline, SPHERE_VERTICES);
+    }
+}
+
+/// Draw a per-atom frame's molecule: the opaque part writing depth, or the
+/// translucent part back to front (`runs`) without depth writes.
+fn draw_per_atom(
+    pass: &mut wgpu::RenderPass<'_>,
+    gpu: &GpuResources,
+    rim: bool,
+    translucent_phase: bool,
+    runs: &[DepthRun<TranslucentKind>],
+) {
+    let (sticks, spheres) = (gpu.cylinders(rim), gpu.spheres(rim));
+    if !translucent_phase {
+        gpu.bond_lines
+            .draw(pass, gpu.bond_line_pipeline.get(true), 4);
+        gpu.atom_crosses
+            .draw(pass, gpu.atom_cross_pipeline.get(true), 6);
+        gpu.sticks.draw(pass, sticks.get(true), CYLINDER_VERTICES);
+        gpu.circles.draw(pass, spheres.get(true), SPHERE_VERTICES);
+        return;
+    }
+    let buffers = &gpu.translucent;
+    for run in runs {
+        let (pipeline, buffer, vertices) = match run.kind {
+            TranslucentKind::Line => (gpu.bond_line_pipeline.get(false), &buffers.lines, 4),
+            TranslucentKind::Cross => (gpu.atom_cross_pipeline.get(false), &buffers.crosses, 6),
+            TranslucentKind::Stick => (sticks.get(false), &buffers.sticks, CYLINDER_VERTICES),
+            TranslucentKind::Sphere => (spheres.get(false), &buffers.spheres, SPHERE_VERTICES),
+        };
+        buffer.draw_range(pass, pipeline, vertices, run.start..run.end);
+    }
+}
+
+impl AdditionalBatch {
+    /// Rebuild the CPU geometry from `overlay`, unless it reports an unchanged
+    /// revision.
+    fn rebuild(&mut self, overlay: &dyn AdditionalRender, frame: &RenderFrameState<'_>) {
+        let revision = overlay.revision(frame);
+        if self.built && revision.is_some() && revision == self.revision {
+            return;
+        }
+        self.revision = revision;
+        self.built = true;
+        self.needs_upload = true;
+
+        self.scene.clear();
+        overlay.update_scene(&mut self.scene, frame);
+        self.pipeline = overlay.gpu_pipeline();
+
+        self.vertices.clear();
+        append_scene_triangles(&self.scene, &mut self.vertices, MAX_RENDER_VERTICES);
+
+        self.cylinders.clear();
+        self.cylinders
+            .extend(self.scene.cylinder_impostors.iter().map(|c| {
+                let color = pack_rgba(c.color);
+                CylinderInstance {
+                    a: c.start,
+                    radius: c.radius,
+                    b: c.end,
+                    split: 0.0,
+                    color_a: color,
+                    color_b: color,
+                }
+            }));
+
+        let vertices: &[Vertex] = if self.draws_vertices() {
+            &self.vertices
+        } else {
+            &[]
+        };
+        let spheres = &self.scene.sphere_impostors;
+        let cylinders = &self.scene.cylinder_impostors;
+        let vec3 = |p: [f32; 3]| Vec3::new(p[0], p[1], p[2]);
+        let around = move |center: [f32; 3], radius: f32| {
+            let radius = Vec3::new(radius, radius, radius);
+            [vec3(center) - radius, vec3(center) + radius]
+        };
+        let bounds = bounds_of(
+            vertices
+                .iter()
+                .map(|v| vec3(v.position))
+                .chain(spheres.iter().flat_map(|s| around(s.center, s.radius)))
+                .chain(cylinders.iter().flat_map(|c| {
+                    [c.start, c.end]
+                        .into_iter()
+                        .flat_map(move |end| around(end, c.radius))
+                })),
+        );
+        let translucent = vertices.iter().any(|v| v.color[3] < 1.0)
+            || spheres.iter().any(|s| s.color[3] < 1.0)
+            || cylinders.iter().any(|c| c.color[3] < 1.0);
+        self.bounds = bounds;
+        self.translucent = translucent;
+    }
+
+    /// Upload the geometry if it changed since the last upload.
+    fn upload(&mut self, render_state: &egui_wgpu::RenderState) {
+        if !self.needs_upload {
+            return;
+        }
+        self.needs_upload = false;
+        if self.draws_vertices() {
+            self.gpu_vertices.upload(
+                render_state,
+                "offscreen-additional-vertex-buffer",
+                &self.vertices,
+            );
+        } else {
+            self.gpu_vertices.count = 0;
+        }
+        self.gpu_spheres.upload(
+            render_state,
+            "offscreen-additional-sphere-instance-buffer",
+            &self.scene.sphere_impostors,
+        );
+        self.gpu_cylinders.upload(
+            render_state,
+            "offscreen-additional-cylinder-instance-buffer",
+            &self.cylinders,
+        );
+    }
+
+    /// Draw the batch. Its spheres take the molecule's sphere pipeline
+    /// (`circles` or exact), so a highlight and its atom share one depth
+    /// mapping.
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, gpu: &GpuResources, circles: bool) {
+        let depth_write = !self.translucent;
+        let vertex_pipeline = match self.pipeline {
+            GpuPipeline::Triangles => Some(gpu.additional_pipeline.get(depth_write)),
+            GpuPipeline::Wireframe => Some(gpu.wire_pipeline.get(depth_write)),
+            GpuPipeline::SphereImpostor | GpuPipeline::CylinderImpostor => None,
+        };
+        if let (Some(pipeline), Some(buffer), true) = (
+            vertex_pipeline,
+            &self.gpu_vertices.buffer,
+            self.gpu_vertices.count > 0,
+        ) {
+            pass.set_pipeline(pipeline);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..self.gpu_vertices.count, 0..1);
+        }
+
+        self.gpu_cylinders.draw(
+            pass,
+            gpu.cylinder_overlay_pipeline.get(depth_write),
+            CYLINDER_VERTICES,
+        );
+
+        if circles {
+            self.gpu_spheres.draw_quads(
+                pass,
+                gpu.circles_pipeline.get(depth_write),
+                &gpu.circles_quad_buffer,
+            );
+        } else {
+            self.gpu_spheres
+                .draw(pass, gpu.sphere_pipeline.get(depth_write), SPHERE_VERTICES);
+        }
+    }
+
+    /// Whether the batch's pipeline draws its baked vertices at all.
+    fn draws_vertices(&self) -> bool {
+        matches!(
+            self.pipeline,
+            GpuPipeline::Triangles | GpuPipeline::Wireframe
+        )
     }
 }
 
