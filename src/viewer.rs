@@ -4,7 +4,6 @@ use crate::molecule::{Atom, Molecule};
 use crate::periodic::PeriodicImages;
 use crate::spatial_grid::SpatialGrid;
 use crate::AdditionalRender;
-// Viewer no longer owns shared state; state is passed in by the caller (viewport or user).
 use lin_alg::f32::Vec3;
 use std::sync::{Arc, Mutex};
 

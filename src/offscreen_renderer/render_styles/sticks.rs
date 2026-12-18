@@ -214,8 +214,7 @@ mod tests {
         assert_eq!(counts(&molecule, Some(&[false])), (3, 2));
     }
 
-    /// Bond orders keep the old mesh layout: `n` parallel sticks of half the
-    /// single-bond radius, spread sideways about the bond axis.
+    /// `n` parallel sticks of half the single-bond radius.
     #[test]
     fn a_double_bond_is_two_thinner_parallel_sticks() {
         let molecule = Molecule::from_atoms_bonds(

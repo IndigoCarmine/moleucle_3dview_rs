@@ -52,7 +52,7 @@ impl AtomMode {
     }
 
     /// What this mode draws on its half of a bond.
-    pub(crate) fn half_bond(self) -> HalfBond {
+    fn half_bond(self) -> HalfBond {
         match self {
             AtomMode::BallStick => HalfBond::Stick,
             AtomMode::Spheres => HalfBond::None,

@@ -1071,9 +1071,6 @@ mod tests {
         assert_eq!(invalid, vec![1, 2]);
     }
 
-    /// PDB is a fixed-column format, so the parser slices by byte offset. A
-    /// non-ASCII byte landing in one of those columns used to split a UTF-8
-    /// character and panic on a file the user merely opened.
     #[test]
     fn from_pdb_survives_non_ascii_in_fixed_columns() {
         use std::io::Write;
