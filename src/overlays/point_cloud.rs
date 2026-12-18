@@ -20,12 +20,8 @@ pub struct PointCloudState {
     pub layers: Vec<PointCloudLayer>,
 }
 
-/// Draws each point as a small 3-axis cross on the wireframe pipeline, so a
-/// cloud reads as see-through structure regardless of the viewer's render style.
-///
-/// Suited to dot surfaces (the Connolly / solvent-accessible point sets that
-/// tools like `gmx sasa` emit), grid points, or any sampling the application
-/// wants to show without occluding the molecule.
+/// Draws each point as a small 3-axis cross on the wireframe pipeline, e.g.
+/// for dot surfaces or grid points.
 pub struct PointCloudRender {
     /// Half-length of each cross arm, in nanometers.
     radius: f32,
@@ -40,13 +36,9 @@ impl PointCloudRender {
         self.radius = radius;
     }
 
-    /// Unit cross mesh: three axis-aligned segments through the origin.
-    ///
-    /// The wireframe pipeline draws its vertex stream as a `LineList` (vertex
-    /// pairs), and [`Scene`] geometry reaches it as triangles emitted three
-    /// vertices at a time. Laying the six endpoints out in this index order
-    /// makes the emitted stream pair up as `(-x,+x)`, `(-y,+y)`, `(-z,+z)` — the
-    /// three cross arms — with no stray connecting lines.
+    /// Unit cross mesh: three axis-aligned segments through the origin. The
+    /// wireframe pipeline reads the "triangle" indices as vertex pairs, so
+    /// this order yields exactly `(-x,+x)`, `(-y,+y)`, `(-z,+z)`.
     fn unit_cross_mesh() -> Mesh {
         let n = Vec3::new(0.0, 1.0, 0.0);
         Mesh {

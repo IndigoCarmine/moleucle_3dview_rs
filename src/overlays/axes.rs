@@ -10,14 +10,8 @@ use lin_alg::f32::Vec3;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AxesState {
     pub visible: bool,
-    /// Arm length per axis, in nanometers. `None` sizes the triad from the
-    /// molecule's bounding radius.
-    ///
-    /// Applications with a simulation box usually want to pass the box's edge
-    /// lengths here so each coloured arm runs along the edge leaving the origin.
-    /// This is an explicit input rather than something read from
-    /// [`super::SimulationCellState`] so the two overlays stay independent —
-    /// and so this one never has to take a second lock on the state map.
+    /// Arm length per axis, in nanometers (e.g. the simulation box's edges).
+    /// `None` sizes the triad from the molecule's bounding radius.
     pub length: Option<Vec3>,
 }
 
@@ -30,12 +24,8 @@ impl Default for AxesState {
     }
 }
 
-/// Draws an X/Y/Z triad at the world origin: three solid arrows following the
-/// universal colour convention (X red, Y green, Z blue), each capped with a
-/// small ball marking its positive direction.
-///
-/// Shafts and balls are ray-traced impostors, so the triad is solid and lit
-/// and stands out against wireframe geometry.
+/// Draws an X/Y/Z triad (red, green, blue) at the world origin, each arm
+/// capped with a ball at its positive end.
 pub struct AxesRender;
 
 impl AxesRender {

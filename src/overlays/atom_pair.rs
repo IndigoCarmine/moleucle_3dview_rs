@@ -5,11 +5,9 @@ use crate::render_state::with_state_by_type;
 use crate::scene_types::Scene;
 use crate::{vdw_radius, AdditionalRender, GpuPipeline};
 
-/// Atom pairs to connect, as **0-based** indices into the rendered molecule.
-///
-/// Useful for anything the molecule's own bond list does not carry: declared
-/// non-bonded interactions, restraints, hydrogen bonds, contacts. Pairs naming
-/// an atom that does not exist are skipped.
+/// Atom pairs to connect (restraints, hydrogen bonds, contacts), as
+/// **0-based** indices into the rendered molecule. Pairs naming an atom that
+/// does not exist are skipped.
 #[derive(Clone, Debug, Default)]
 pub struct AtomPairState {
     pub pairs: Vec<(usize, usize)>,
