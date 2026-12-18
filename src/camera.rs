@@ -24,13 +24,8 @@ pub trait Camera {
     /// Set the near and far clip planes directly.
     fn set_clip_planes(&mut self, near: f32, far: f32);
 
-    /// Fit the near and far planes around a bounding sphere of the scene, so
-    /// that nothing inside it is clipped however far the camera is from it.
-    ///
-    /// From outside the sphere both planes hug it, which spends the depth
-    /// buffer's precision on the scene alone. Once the camera is inside it,
-    /// the near plane is held at `far / MAX_CLIP_RATIO`, so the depth range
-    /// stays usable while geometry right in front of the camera still shows.
+    /// Fit the near and far planes around a bounding sphere of the scene.
+    /// From inside it the near plane is held at `far / MAX_CLIP_RATIO`.
     fn fit_clip_planes(&mut self, center: Vec3, radius: f32) {
         let radius = if radius.is_finite() {
             radius.max(0.0)
@@ -55,10 +50,8 @@ pub trait Camera {
     // Optional helper to set look_at if possible, otherwise it might be specific implementation dependent
     fn look_at(&mut self, eye: Vec3, target: Vec3, up: Vec3);
 
-    // Ray casting from screen coordinates to world coordinates
-    // u, v: screen coordinates (pixels)
-    // width, height: screen dimensions (pixels)
-    // returns: (origin, direction)
+    /// The world-space ray `(origin, direction)` through screen pixel
+    /// `(u, v)` of a `width` x `height` view.
     fn ray_from_screen(
         &self,
         u: f32,
