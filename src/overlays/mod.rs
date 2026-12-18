@@ -1,15 +1,8 @@
 //! Ready-made [`crate::AdditionalRender`] implementations.
 //!
-//! Each overlay reads its configuration from the shared render-state map
-//! (`viewport.set_state_by_type(...)`) rather than from constructor arguments,
-//! so an application registers the overlay once at startup and then drives it by
-//! pushing state. An overlay whose state has never been set draws nothing —
-//! except [`AxesRender`], which defaults to visible.
-//!
-//! These are primitives, not features: `SphereSetRender` draws whatever spheres
-//! you hand it, `AtomGroupRender` colours whatever index groups you hand it. The
-//! meaning of the groups — index files, selections, chains — stays in the
-//! application.
+//! Each overlay is registered once and driven by its state in the shared
+//! render-state map (`viewport.set_state_by_type(...)`). An overlay whose
+//! state was never set draws nothing, except [`AxesRender`].
 
 pub mod atom_group;
 pub mod atom_pair;

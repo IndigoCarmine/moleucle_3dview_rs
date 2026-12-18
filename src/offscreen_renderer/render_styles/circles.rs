@@ -13,19 +13,13 @@ pub(crate) struct CircleInstance {
     pub(crate) color: [f32; 4],
 }
 
-/// Maximum impostor instances per buffer. Each instance is a small packed
-/// struct (not 6 mesh vertices), so the budget is the buffer byte limit
-/// divided by the instance size — far more than the old vertex/6 cap, which is
-/// what lets multi-million-atom systems (e.g. a 5.4M-atom GROMACS frame) render
-/// without dropping atoms. The 240 MB budget keeps the buffer under the common
-/// 256 MB GPU per-buffer limit.
+/// Maximum impostor instances per buffer (the 240 MB budget stays under the
+/// common 256 MB per-buffer limit).
 pub(crate) const MAX_IMPOSTOR_INSTANCES: usize =
     SAFE_MAX_VERTEX_BUFFER_BYTES / std::mem::size_of::<CircleInstance>();
 
-/// Fill `out` with one sphere-impostor instance per atom, using `radius_for` to
-/// size each sphere. `out` is cleared first and its capacity is reused, so
-/// trajectory playback rebuilds instances without per-frame allocation. Shared
-/// by the `Circles` style and the large-molecule auto-fallback.
+/// Fill `out` (cleared first) with one sphere impostor per atom, sized by
+/// `radius_for`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fill_sphere_instances(
     out: &mut Vec<CircleInstance>,

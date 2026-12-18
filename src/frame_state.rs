@@ -7,15 +7,10 @@ use lin_alg::f32::Vec3;
 
 pub struct RenderFrameState<'a> {
     pub molecule: Option<&'a Molecule>,
-    /// Identifies the state of everything the built-in molecule geometry is
-    /// built from — see [`crate::MoleculeViewer::revision`], which is where the
-    /// viewport path gets this value. The renderer keys its geometry cache on
-    /// it: an unchanged revision means the cached vertex/instance buffers still
-    /// describe this frame and no CPU rebuild or GPU upload is needed.
-    ///
-    /// [`RenderFrameState::new`] defaults it to a fresh value every call, so a
-    /// caller assembling frame state by hand always gets a rebuild. Opt into
-    /// caching with [`RenderFrameState::with_geometry_revision`].
+    /// The renderer's geometry cache key, normally
+    /// [`crate::MoleculeViewer::revision`]. [`RenderFrameState::new`] sets a
+    /// fresh value every call; opt into caching with
+    /// [`RenderFrameState::with_geometry_revision`].
     pub geometry_revision: u64,
     pub view_proj: [f32; 16],
     pub camera_position: Option<Vec3>,
@@ -32,42 +27,26 @@ pub struct RenderFrameState<'a> {
     /// `0.0..=1.0`. Folded into each geometry color's alpha channel so the
     /// molecule can be faded without changing its `color_fn`. `1.0` is opaque.
     pub molecule_opacity: f32,
-    /// Optional per-atom sphere radius override, indexed by atom order. When
-    /// present, entry `i` replaces the element-derived radius for atom `i`;
-    /// indices past the end fall back to the element default. Lets callers draw
-    /// e.g. coarse-grained beads through the built-in molecule pipeline.
+    /// Optional per-atom sphere radius override, indexed by atom order; atoms
+    /// past the end use the element default.
     pub atom_radii: Option<&'a [f32]>,
     /// Optional per-atom RGBA color override, indexed by atom order. When
     /// present, entry `i` replaces `color_fn`'s result for atom `i` (indices
     /// past the end fall back to `color_fn`). `molecule_opacity` still applies.
     pub atom_colors: Option<&'a [[f32; 4]]>,
     /// Optional per-atom drawing mode and opacity, indexed by atom order (see
-    /// [`crate::atom_style`]). `None` draws every atom in `render_style`, as
-    /// if the field did not exist. With a list, each atom is drawn in its own
-    /// [`crate::AtomMode`] (atoms past the end: `render_style`, opaque), each
-    /// bond half in its atom's mode, and the opacity multiplies the atom's
-    /// colour alpha and `molecule_opacity`.
+    /// [`crate::atom_style`]). Atoms past the end are drawn in
+    /// `render_style`, opaque.
     pub atom_styles: Option<&'a [AtomStyle]>,
-    /// Optional per-atom visibility mask, indexed by atom order. `None` means
-    /// every atom is visible. Where present, `visible[i] == false` hides atom
-    /// `i` and every bond incident to it; indices past the end count as visible.
-    ///
-    /// **Indices never renumber.** Picking results, the per-atom radius and
-    /// color overrides, `update_positions` and every `AdditionalRender` stay in
-    /// full-molecule index space regardless of what is hidden.
+    /// Optional per-atom visibility mask, indexed by atom order:
+    /// `visible[i] == false` hides atom `i` and its bonds; indices past the end
+    /// count as visible. Indices never renumber.
     pub visible: Option<&'a [bool]>,
-    /// Periodic images to draw the molecule in, or `None` for the primary cell
-    /// only.
-    ///
-    /// The geometry is drawn once per image with a different translation, so
-    /// images cost draw calls rather than memory — nothing here is duplicated.
-    /// Overlays are replicated too, so a highlight or a simulation box appears
-    /// in every image alongside the atoms it belongs to.
+    /// Periodic images to draw the molecule and overlays in, or `None` for the
+    /// primary cell only.
     pub periodic_images: Option<&'a crate::PeriodicImages>,
-    /// Background the color target is cleared to, as straight (non-premultiplied)
-    /// RGBA in `0.0..=1.0`. An alpha of `0.0` leaves the background fully
-    /// transparent, which is what image export wants; the interactive view keeps
-    /// [`DEFAULT_CLEAR_COLOR`].
+    /// Background the color target is cleared to, as straight RGBA in
+    /// `0.0..=1.0`. Defaults to [`DEFAULT_CLEAR_COLOR`].
     pub clear_color: [f32; 4],
 }
 
@@ -76,11 +55,8 @@ pub struct RenderFrameState<'a> {
 /// unaffected by `clear_color` being added.
 pub const DEFAULT_CLEAR_COLOR: [f32; 4] = [0.08, 0.10, 0.14, 1.0];
 
-/// Whether atom `index` is visible under `mask`.
-///
-/// `None` means everything is visible, and an index past the end of the mask
-/// counts as visible — a mask that has fallen out of step with the molecule
-/// should show too much, not silently blank the view.
+/// Whether atom `index` is visible under `mask` (`None` and indices past the
+/// end are visible).
 #[inline]
 pub(crate) fn is_visible(mask: Option<&[bool]>, index: usize) -> bool {
     match mask {
@@ -156,15 +132,9 @@ impl<'a> RenderFrameState<'a> {
         self
     }
 
-    /// A value that changes whenever anything an overlay keyed on `T` could
-    /// draw differently changes: its own state, the molecule, and the render
-    /// settings its geometry depends on.
-    ///
-    /// Return this from [`crate::AdditionalRender::revision`] and the renderer
-    /// will skip rebuilding the overlay while it holds still. It deliberately
-    /// bundles *every* input rather than letting each overlay pick — an overlay
-    /// that forgets one silently stops updating, which is far worse than
-    /// rebuilding a little more often than strictly necessary.
+    /// A value that changes whenever an overlay keyed on state `T` could draw
+    /// differently: its state, the molecule, or the render settings. Return it
+    /// from [`crate::AdditionalRender::revision`].
     pub fn overlay_revision<T: std::any::Any + Send + Sync>(&self) -> Option<u64> {
         let state_seq = crate::render_state::state_seq_by_type::<T>(self.shared_states?)?;
 
@@ -203,13 +173,9 @@ impl<'a> RenderFrameState<'a> {
         }
     }
 
-    /// Opt this frame into the renderer's geometry cache by declaring which
-    /// version of the geometry inputs it describes — normally
-    /// [`crate::MoleculeViewer::revision`].
-    ///
-    /// Passing a revision that does not change when the molecule, its
-    /// positions, its colors or its per-atom overrides change will leave stale
-    /// geometry on screen.
+    /// Opt this frame into the renderer's geometry cache, normally with
+    /// [`crate::MoleculeViewer::revision`]. A revision that does not change
+    /// with the geometry inputs leaves stale geometry on screen.
     pub fn with_geometry_revision(mut self, geometry_revision: u64) -> Self {
         self.geometry_revision = geometry_revision;
         self

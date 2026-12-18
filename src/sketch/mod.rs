@@ -2,11 +2,8 @@
 //! coloured pencil, technical-pen stippling, crosshatched ink and alcohol
 //! marker.
 //!
-//! [`SketchRenderer`] is a separate renderer with its own pipelines, shaders
-//! and targets; it shares nothing on the GPU with [`crate::OffscreenRenderer`]
-//! and so cannot slow it down. It implements [`MoleculeRenderer`], so it
-//! drops into [`crate::InteractiveMoleculeViewport::with_renderer`] and the
-//! viewport's image export unchanged.
+//! [`SketchRenderer`] is a [`MoleculeRenderer`] with its own pipelines, so it
+//! drops into [`crate::InteractiveMoleculeViewport::with_renderer`].
 //!
 //! # How it draws
 //!
@@ -843,11 +840,8 @@ impl MoleculeRenderer for SketchRenderer {
             pass.set_bind_group(0, &composite_bg, &[]);
             pass.draw(0..3, 0..1);
         }
-        // Per-atom styles: the translucent atoms and bond halves as one more
-        // layer. The id target is redrawn with the nearest translucent
-        // primitive in front of the opaque drawing (its depth is kept), and
-        // that layer is drawn the same way and blended over, faded by each
-        // primitive's opacity. Only the nearest translucent layer is drawn.
+        // Per-atom styles: the nearest translucent layer, drawn over the
+        // opaque drawing and faded by each primitive's opacity.
         let (spheres, cylinders) = (
             self.scene.n_opaque_spheres..self.scene.n_spheres,
             self.scene.n_opaque_cylinders..self.scene.n_cylinders,

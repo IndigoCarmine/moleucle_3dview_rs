@@ -6,15 +6,8 @@ use crate::scene_types::Scene;
 use crate::{AdditionalRender, GpuPipeline};
 use lin_alg::f32::Vec3;
 
-/// The simulation box, in nanometers.
-///
-/// The box is a parallelepiped spanned by three cell vectors from `origin`.
-/// That covers the rectangular case and the triclinic ones a rhombic
-/// dodecahedron or truncated octahedron is stored as — which is what GROMACS
-/// writes for most solvated systems, so it is not an exotic case.
-///
-/// This is also what [`crate::PeriodicImages`] replicates along, so a cell that
-/// describes the real box makes the periodic images land in the right places.
+/// The simulation box, in nanometers: a parallelepiped (rectangular or
+/// triclinic) spanned by three cell vectors from `origin`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SimulationCellState {
     /// Corner the box extends from. GROMACS puts this at the origin.
@@ -75,10 +68,6 @@ impl SimulationCellState {
     }
 
     /// The box's twelve edges as endpoint pairs.
-    ///
-    /// Each edge runs along one cell vector between two corners that agree on
-    /// the other two, which is the definition of a parallelepiped's edges and
-    /// works for triclinic cells without special-casing.
     pub fn edges(&self) -> [[Vec3; 2]; 12] {
         let mut edges = [[Vec3::new(0.0, 0.0, 0.0); 2]; 12];
         let mut next = 0;

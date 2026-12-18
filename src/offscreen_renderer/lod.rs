@@ -1,11 +1,6 @@
-/// Distance-based mesh level of detail. **No longer used.**
-///
-/// The renderer used to tessellate spheres and cylinders and coarsen the
-/// tessellation with the camera distance. Every atom and bond is now a
-/// ray-traced impostor, exact at any distance and cheaper than the coarsest
-/// mesh, so there is nothing left to coarsen. The type stays so existing code
-/// that builds or stores one still compiles; the renderer only remembers it
-/// (see [`super::OffscreenRenderer::set_lod_settings`]).
+/// Distance-based mesh level of detail. **No longer used**: atoms and bonds
+/// are ray-traced impostors. Kept so existing code compiles; the renderer
+/// only remembers it ([`super::OffscreenRenderer::set_lod_settings`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LodSettings {
     pub enabled: bool,

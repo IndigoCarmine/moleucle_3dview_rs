@@ -1,10 +1,8 @@
 //! A presentation-quality renderer, independent of [`crate::OffscreenRenderer`].
 //!
-//! [`PresentationRenderer`] trades speed for looks: it shares no pipelines,
-//! shaders or targets with the interactive renderer (whose speed is therefore
-//! untouched) and implements the same [`MoleculeRenderer`] trait, so it drops
-//! into [`crate::InteractiveMoleculeViewport::with_renderer`] or any host
-//! written against the trait.
+//! [`PresentationRenderer`] trades speed for looks. It is a
+//! [`MoleculeRenderer`], so it drops into
+//! [`crate::InteractiveMoleculeViewport::with_renderer`].
 //!
 //! # Pipeline
 //!
@@ -310,10 +308,7 @@ impl PresentationRenderer {
     /// is always kept.
     ///
     /// With `false` an opaque [`RenderFrameState::clear_color`] is the
-    /// background on screen, whatever the look: the depth cue fades towards
-    /// it and a backdrop shadow (Porcelain, Titanium) darkens it. This is how
-    /// a host shows a look on a background of its own choosing; exports stay
-    /// transparent either way.
+    /// background on screen (the depth cue and backdrop shadow apply to it).
     pub fn set_use_look_background(&mut self, enabled: bool) {
         self.use_look_background = enabled;
     }
@@ -1117,11 +1112,8 @@ impl PresentationRenderer {
             }
         }
 
-        // Glass writes no depth, so its ink lines (when the look has any, as
-        // when an outline is switched on) need the beads' nearest surface in
-        // the depth target. Drawn after the OIT pass, which has already been
-        // tested against the opaque overlays; without lines the frame is
-        // exactly as before.
+        // Glass writes no depth, so its ink lines need the beads' nearest
+        // surface in the depth target (after the OIT pass).
         if glass && sil_mode > 0.0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("presentation-glass-depth"),

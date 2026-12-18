@@ -4,12 +4,8 @@ use crate::ANGSTROM_TO_NM as ANGSTROM_TO_NANOMETER;
 use lin_alg::f32::Vec3;
 use std::path::Path;
 
-/// Compact, `Copy` element symbol stored inline so each atom carries no
-/// per-atom heap allocation for its element (the previous `String` cost ~24
-/// bytes plus a heap allocation per atom — prohibitive at 500k atoms).
-///
-/// Chemical symbols are at most a few ASCII characters; longer inputs are
-/// truncated, which never happens for real element symbols.
+/// Compact, `Copy` element symbol stored inline (up to 3 bytes; longer input
+/// is truncated).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Element {
     bytes: [u8; 3],
@@ -18,10 +14,6 @@ pub struct Element {
 
 impl Element {
     /// Build an element from a symbol, trimming surrounding whitespace.
-    ///
-    /// Trimming here rather than at each call site keeps the 3-byte budget for
-    /// the symbol itself — fixed-column formats pad their element field, and
-    /// `" C "` would otherwise fill the whole buffer with one useful character.
     pub fn new(symbol: &str) -> Self {
         let src = symbol.trim().as_bytes();
         let len = src.len().min(3);
@@ -65,12 +57,6 @@ impl From<&str> for Element {
 }
 
 /// An interned name: an index into a [`Molecule`]'s [`SymbolTable`].
-///
-/// Atom and residue names come from a handful of distinct strings repeated
-/// across the whole system ("OW", "SOL", "CA", "ALA"). Storing an index rather
-/// than a `String` per atom is what keeps [`Atom`] a 32-byte `Copy` value with
-/// no heap allocation of its own: a solvated 200k-atom system paid ~110 bytes
-/// and three allocations per atom for names alone before this.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct SymbolId(u32);
 
@@ -91,12 +77,6 @@ impl Default for SymbolId {
 }
 
 /// The distinct name strings of one molecule, each stored once.
-///
-/// Built as atoms are pushed through [`MoleculeBuilder`] and then read-only for
-/// the molecule's lifetime. `index` exists only to deduplicate during the build;
-/// it is kept afterwards so a molecule can still be extended, and costs nothing
-/// worth reclaiming — a system of any size has at most a few hundred distinct
-/// atom and residue names.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SymbolTable {
     symbols: Vec<Box<str>>,
@@ -133,12 +113,7 @@ impl SymbolTable {
     }
 }
 
-/// Optional per-atom attributes, as handed to [`MoleculeBuilder::push`].
-///
-/// Transient and borrowed, never stored: the builder interns the strings into
-/// the molecule's [`SymbolTable`] and packs the rest into the atom itself, so a
-/// parser can pass slices of the line it is already holding and nothing here
-/// outlives the call.
+/// Optional per-atom attributes, borrowed for [`MoleculeBuilder::push`].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct AtomMeta<'a> {
     pub name: Option<&'a str>,     // Atom identifier (e.g., "CA", "C00")
@@ -150,14 +125,8 @@ pub struct AtomMeta<'a> {
     pub charge: Option<&'a str>,   // Formal charge
 }
 
-/// One atom: 32 bytes, `Copy`, and with no heap allocation of its own.
-///
-/// Names live in the owning [`Molecule`]'s [`SymbolTable`], so reading them
-/// goes through the molecule ([`Molecule::name_of`], [`Molecule::res_name_of`])
-/// rather than the atom. The two attributes that fit inline — the residue
-/// sequence number and the chain id — are answered by [`Atom`] directly. The
-/// three PDB-only floats/strings (occupancy, temperature factor, formal charge)
-/// sit in columns on the molecule that stay empty for sources that have none.
+/// One atom: 32 bytes and `Copy`. Names are read through the molecule
+/// ([`Molecule::name_of`], [`Molecule::res_name_of`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Atom {
     pub position: Vec3,
@@ -208,10 +177,7 @@ impl Atom {
     }
 }
 
-/// One bond: 12 bytes. The endpoints are `u32` because a bond list is as long
-/// as the atom list on a fully-bonded system, and no coordinate format can
-/// address more than 4 billion atoms — `usize` endpoints doubled the cost of
-/// every bond for range nobody can reach.
+/// One bond: 12 bytes, with `u32` endpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bond {
     pub atom_a: u32,
@@ -384,13 +350,9 @@ impl Molecule {
         self.symbols.resolve(id).filter(|s| !s.is_empty())
     }
 
-    /// Replace every atom's position in place, leaving elements, bonds, ids and
-    /// metadata untouched. Intended for trajectory playback: no allocation, no
-    /// bond re-inference, and all existing `Atom` storage is reused, so feeding
-    /// successive frames of 500k atoms is allocation-free.
-    ///
-    /// `positions` must contain exactly `self.atoms.len()` entries (already in
-    /// the crate's nanometer units); otherwise the molecule is left unchanged.
+    /// Replace every atom's position (nm) in place, e.g. for trajectory
+    /// playback. `positions` must have one entry per atom; otherwise the
+    /// molecule is left unchanged.
     pub fn set_positions(&mut self, positions: &[Vec3]) -> Result<(), String> {
         if positions.len() != self.atoms.len() {
             return Err(format!(
@@ -406,12 +368,8 @@ impl Molecule {
         Ok(())
     }
 
-    /// Replace every atom's residue name, interning the new names.
-    ///
-    /// For callers that re-derive residue names from a second file (a topology
-    /// whose `[ atoms ]` names the residues a bare coordinate file does not).
-    /// `names` must have one entry per atom; otherwise the molecule is left
-    /// unchanged.
+    /// Replace every atom's residue name. `names` must have one entry per
+    /// atom; otherwise the molecule is left unchanged.
     pub fn set_res_names<S: AsRef<str>>(&mut self, names: &[S]) -> Result<(), String> {
         if names.len() != self.atoms.len() {
             return Err(format!(
@@ -426,10 +384,7 @@ impl Molecule {
         Ok(())
     }
 
-    /// Like [`set_positions`](Self::set_positions) but takes Ångström
-    /// coordinates and applies the crate's Å→nm conversion. Useful for feeding
-    /// trajectory frames straight from common formats without an intermediate
-    /// `Vec<Vec3>`.
+    /// Like [`set_positions`](Self::set_positions) but takes Ångström.
     pub fn set_positions_angstrom(&mut self, coords: &[[f32; 3]]) -> Result<(), String> {
         if coords.len() != self.atoms.len() {
             return Err(format!(
@@ -449,15 +404,8 @@ impl Molecule {
         Ok(())
     }
 
-    /// Build a molecule directly from in-memory atoms and bonds (generation 0).
-    ///
-    /// The file loaders (`from_mol2`/`from_pdb`/`from_gro`) are the usual entry
-    /// points, but callers that synthesize geometry programmatically — e.g. a
-    /// node-graph builder assembling atoms from its own model — need a way to
-    /// construct a `Molecule` without round-tripping through a file. Positions
-    /// are taken as-is (the crate's nanometer convention); `bonds` may be empty.
-    /// Atoms built this way carry no names (see [`Atom::new`]); use
-    /// [`Molecule::builder`] when the caller has residue or atom names to keep.
+    /// Build a molecule from in-memory atoms (nm) and bonds (generation 0).
+    /// For atoms with names use [`Molecule::builder`].
     pub fn from_atoms_bonds(atoms: Vec<Atom>, bonds: Vec<Bond>) -> Self {
         Self {
             atoms,
@@ -467,9 +415,6 @@ impl Molecule {
     }
 
     /// Start building a molecule whose atoms carry names.
-    ///
-    /// The builder owns the [`SymbolTable`], so every name is interned as it is
-    /// pushed and the finished molecule holds one copy of each distinct string.
     pub fn builder() -> MoleculeBuilder {
         MoleculeBuilder::default()
     }
@@ -479,11 +424,8 @@ impl Molecule {
         MoleculeBuilder::with_capacity(atoms)
     }
 
-    /// Like [`from_atoms_bonds`](Self::from_atoms_bonds) but infers bonds from
-    /// interatomic distance (covalent-ish cutoff, in nanometers) when the caller
-    /// has no explicit connectivity — handy for display of geometry built by a
-    /// pipeline that doesn't track bonds. `cutoff` is the maximum bonded
-    /// distance; pairs closer than that (and not the same atom) get a single bond.
+    /// Like [`from_atoms_bonds`](Self::from_atoms_bonds) but gives every pair
+    /// of distinct atoms closer than `cutoff` (nm) a single bond.
     pub fn from_atoms_inferred_bonds(atoms: Vec<Atom>, cutoff: f32) -> Self {
         let cutoff_sq = cutoff * cutoff;
         let mut bonds = Vec::new();
@@ -511,13 +453,7 @@ impl Molecule {
     }
 
     /// Resolve a bond's endpoint positions, or `None` if either index is out of
-    /// range.
-    ///
-    /// `atoms` and `bonds` are public fields, and callers routinely assemble a
-    /// molecule from a topology file and a coordinate file that disagree on the
-    /// atom count — so a bond pointing past the atom list is a normal input, not
-    /// a caller bug. Every render and picking loop goes through here so that
-    /// case degrades to a missing stick instead of panicking mid-repaint.
+    /// range (topology and coordinates may disagree).
     #[inline]
     pub fn bond_endpoints(&self, bond: &Bond) -> Option<(Vec3, Vec3)> {
         let (a, b) = bond.endpoints();
@@ -525,10 +461,7 @@ impl Molecule {
     }
 
     /// Report the bonds whose endpoints are out of range, as `(index, bond)`.
-    ///
-    /// Rendering and picking already skip these ([`Self::bond_endpoints`]), so
-    /// this is for callers that want to *tell the user* their topology and
-    /// coordinates disagree rather than silently dropping the connectivity.
+    /// Rendering and picking skip them.
     pub fn invalid_bonds(&self) -> impl Iterator<Item = (usize, &Bond)> {
         let atom_count = self.atoms.len();
         self.bonds.iter().enumerate().filter(move |(_, bond)| {
@@ -662,10 +595,7 @@ impl Molecule {
         let mut builder = Molecule::builder();
         let mut conect_bonds = Vec::with_capacity(256);
 
-        // PDB is a fixed-column format, so every field here is a byte range.
-        // Slice with `get`, never `[..]`: a stray non-ASCII byte anywhere in
-        // these columns would otherwise split a UTF-8 character and panic on a
-        // file the user merely opened.
+        // Fixed columns, sliced with `get` so non-ASCII bytes cannot panic.
         for line in content.lines() {
             match line.get(..std::cmp::min(6, line.len())) {
                 Some("ATOM  ") | Some("HETATM") => {
@@ -739,12 +669,7 @@ impl Molecule {
 
     /// Parse a GROMACS `.gro` coordinate file.
     ///
-    /// GRO files store coordinates already in nanometers (the crate's native
-    /// unit) and carry no bond information, so bonds are left empty — at the
-    /// multi-million-atom scale typical of GRO systems, inferring bonds would be
-    /// prohibitively slow and memory-hungry. To keep memory flat for such large
-    /// systems, only positions and element are retained; per-atom residue/name
-    /// metadata is intentionally dropped (`Atom::meta` is `None`).
+    /// Coordinates are already in nanometers. Bonds are not inferred.
     pub fn from_gro(path: &Path) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         Self::parse_gro(std::io::BufReader::new(file))
@@ -805,12 +730,7 @@ impl Molecule {
         })
     }
 
-    /// Infer bonds based on van der Waals radii.
-    ///
-    /// Uses a uniform spatial grid so that each atom is only compared against
-    /// atoms in neighboring cells instead of every other atom. This turns the
-    /// previous O(n^2) scan into ~O(n) for typical molecular densities, which
-    /// is required to handle hundreds of thousands of atoms.
+    /// Infer bonds from van der Waals radii, comparing neighbouring grid cells.
     fn infer_bonds(atoms: &[Atom]) -> Vec<Bond> {
         const BOND_DISTANCE_FACTOR: f32 = 1.6;
         const BOND_DISTANCE_FACTOR_SQ: f32 = BOND_DISTANCE_FACTOR * BOND_DISTANCE_FACTOR;
@@ -825,10 +745,7 @@ impl Molecule {
         let radii: Vec<f32> = atoms.iter().map(|a| vdw_radius(&a.element)).collect();
         let max_radius = radii.iter().fold(0.0_f32, |m, &r| m.max(r));
 
-        // Two atoms can only bond if their centers are within
-        // (radius_i + radius_j) * factor. The largest possible such distance is
-        // 2 * max_radius * factor, so a cell of that size guarantees every
-        // bonded pair lands in the same or an adjacent cell.
+        // The longest possible bond, so bonded pairs are in adjacent cells.
         let cell_size = (2.0 * max_radius * BOND_DISTANCE_FACTOR).max(MIN_DISTANCE);
         let grid = SpatialGrid::points(atoms, cell_size);
 
@@ -867,11 +784,7 @@ impl Molecule {
 
 /// Assembles a [`Molecule`] atom by atom, interning names as it goes.
 ///
-/// Parsers push one atom at a time with a borrowed [`AtomMeta`]; the builder
-/// interns the strings into the molecule's shared [`SymbolTable`] and
-/// materializes the PDB-only columns only if some atom actually supplies them.
-/// A GRO or MOL2 system therefore never allocates for occupancy, temperature
-/// factor or charge at all.
+/// The PDB-only columns are allocated only if some atom supplies them.
 #[derive(Debug, Default)]
 pub struct MoleculeBuilder {
     mol: Molecule,
@@ -1158,9 +1071,6 @@ mod tests {
         assert_eq!(invalid, vec![1, 2]);
     }
 
-    /// PDB is a fixed-column format, so the parser slices by byte offset. A
-    /// non-ASCII byte landing in one of those columns used to split a UTF-8
-    /// character and panic on a file the user merely opened.
     #[test]
     fn from_pdb_survives_non_ascii_in_fixed_columns() {
         use std::io::Write;

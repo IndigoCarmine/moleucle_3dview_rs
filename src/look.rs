@@ -2,15 +2,11 @@
 //! colour palettes, chosen as a whole so that picking one preset looks good
 //! without any further tuning.
 //!
-//! Everything here is plain CPU data. [`crate::PresentationRenderer`] renders a
-//! [`Look`] completely; the colour functions ([`element_color`],
-//! [`unit_color`], [`unit_atom_color`] and their [`Look`] methods) are just as
-//! useful with [`crate::OffscreenRenderer`] through per-atom colours, at no
-//! cost to its speed.
+//! [`crate::PresentationRenderer`] renders a [`Look`] completely; the colour
+//! functions ([`element_color`], [`unit_color`], [`unit_atom_color`]) also
+//! work with other renderers through per-atom colours.
 //!
-//! All colours are **sRGB** (gamma-encoded) straight RGB in `0.0..=1.0`, like
-//! everywhere else in the crate. The presentation renderer converts them to
-//! linear light itself.
+//! All colours are **sRGB** straight RGB in `0.0..=1.0`.
 //!
 //! # Presets
 //!
@@ -25,11 +21,9 @@
 //!
 //! # Unit colouring
 //!
-//! "Unit" means any grouping the caller cares about: the molecules of an
-//! assembly, or the parts of one molecule (a porphyrin core versus its phenyl
-//! arms). The same rule serves both — [`unit_atom_color`]: carbons take the
-//! unit's colour, hydrogens a light tint of it, and heteroatoms keep their
-//! element colour so the chemistry stays readable.
+//! A "unit" is any grouping (the molecules of an assembly, the parts of one
+//! molecule). [`unit_atom_color`]: carbons take the unit's colour, hydrogens a
+//! light tint of it, heteroatoms their element colour.
 
 /// The background family a look is designed for. Decides which curated
 /// palette the colours come from.
@@ -421,15 +415,10 @@ impl Look {
         }
     }
 
-    /// The ink line to draw when a host switches outlines **on** for this look,
-    /// in screen pixels and sRGB, for [`crate::MoleculeRenderer::set_outline`]
-    /// (scaled like any outline for an export): the look's own
-    /// [`Silhouette`] when it has one (Paper, Stage, Editorial), otherwise
-    /// [`FORCED_OUTLINE_WIDTH_PX`] wide in the ink of its theme's lined preset
-    /// (Paper's near-black on light looks, Stage's black on dark ones).
-    ///
-    /// The line follows the look's [`SilhouetteMode`]: Editorial's line
-    /// around every atom is its silhouette, so it comes and goes with it.
+    /// The line to pass to [`crate::MoleculeRenderer::set_outline`] when a
+    /// host switches outlines on for this look: its own [`Silhouette`] if it
+    /// has one, otherwise [`FORCED_OUTLINE_WIDTH_PX`] wide in the ink of its
+    /// theme's lined preset.
     pub fn outline_when_on(&self) -> crate::Outline {
         let own = self.silhouette;
         if own.width_px > 0.0 {
@@ -702,10 +691,8 @@ const STAGE_UNITS: [u32; 10] = [
 
 /// Colour of unit `index` for `theme` (sRGB, opaque).
 ///
-/// The first ten are curated; beyond that the palette repeats with a
-/// lightness shift per cycle (darker on Paper, lighter on Stage, so contrast
-/// against the background only improves) and the order rotated, so a
-/// repeated hue never lands next to its earlier copy.
+/// The first ten are curated; beyond that the palette repeats with a lightness
+/// shift (away from the background) and a rotated order.
 pub fn unit_color(theme: Theme, index: usize) -> [f32; 4] {
     let table = match theme {
         Theme::Paper => &PAPER_UNITS,

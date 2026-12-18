@@ -1,9 +1,4 @@
 //! View-frustum test, used to skip periodic images that cannot be on screen.
-//!
-//! Without this, an off-screen image still costs a full run of the vertex
-//! shader over every vertex it contains — the GPU only discards it afterwards,
-//! at the clip stage. Replicating a large molecule 27 times would therefore
-//! shade 27x the geometry no matter how far in the camera is zoomed.
 
 use lin_alg::f32::Vec3;
 
@@ -30,12 +25,8 @@ pub(crate) struct Frustum {
 
 impl Frustum {
     /// Extract the planes from a column-major view-projection matrix
-    /// (Gribb & Hartmann): each plane is a sum or difference of two matrix rows,
-    /// because a point is inside when its clip coordinates satisfy
-    /// `-w <= x, y, z <= w`.
-    ///
-    /// This crate's projection uses the wgpu/D3D depth convention (`0 <= z <= w`
-    /// rather than `-w <= z`), so the near plane is row 3 alone.
+    /// (Gribb & Hartmann). With wgpu's `0 <= z <= w` depth the near plane is
+    /// row 3 alone.
     pub(crate) fn from_view_proj(m: &[f32; 16]) -> Self {
         // Column-major: m[column * 4 + row]. Row `r` of the matrix is
         // (m[r], m[4 + r], m[8 + r], m[12 + r]).
@@ -82,12 +73,8 @@ impl Frustum {
         }
     }
 
-    /// Whether a sphere is at least partly inside.
-    ///
-    /// Conservative: a sphere straddling a plane counts as visible, and the
-    /// corner regions outside two planes at once are not rejected. Both err
-    /// towards drawing, which is the safe direction — a false positive costs a
-    /// wasted draw, a false negative loses geometry the user should see.
+    /// Whether a sphere may be at least partly inside (conservative: errs
+    /// towards `true` near corners).
     pub(crate) fn intersects_sphere(&self, center: Vec3, radius: f32) -> bool {
         self.planes
             .iter()

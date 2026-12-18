@@ -7,17 +7,8 @@ use super::{
 };
 use crate::periodic::MAX_PERIODIC_IMAGES;
 
-/// One render pipeline in two variants that differ *only* in
-/// `depth_write_enabled`. Depth *testing* (`LessEqual`) stays on in both.
-///
-/// Translucent draws pick `no_depth_write` so a faded fragment does not stamp
-/// the depth buffer and cull whatever is behind it — otherwise lowering an
-/// object's alpha changes its color but still hides everything further away.
-///
-/// Caveat: with depth writes off, translucent fragments are blended in *draw
-/// order* rather than back-to-front, so overlapping translucent geometry is
-/// order-dependent. This renderer does no depth sorting and no order-independent
-/// transparency; that approximation is accepted.
+/// One render pipeline with and without depth writes (translucent draws take
+/// `no_depth_write`). Both depth-test with `LessEqual`.
 pub(super) struct PipelineSet {
     depth_write: wgpu::RenderPipeline,
     no_depth_write: wgpu::RenderPipeline,
@@ -75,10 +66,8 @@ pub(super) struct GpuResources {
     /// into two half-coloured segments, one unbonded atom into a cross.
     pub(super) bond_line_pipeline: PipelineSet,
     pub(super) atom_cross_pipeline: PipelineSet,
-    /// The `Circles` style's sphere impostors: an orthographic approximation of
-    /// a sphere on a camera-facing square (see `CIRCLES_SHADER`). Also draws the
-    /// overlay sphere impostors while the molecule is in `Circles`, so they
-    /// keep sharing its depth mapping.
+    /// The `Circles` style's approximate sphere impostors (`CIRCLES_SHADER`),
+    /// also used for overlay spheres in that style.
     pub(super) circles_pipeline: PipelineSet,
     /// `circles_pipeline` with `fs_outlined`: the molecule's own `Circles`
     /// atoms while an outline is set. Never used for overlays.
@@ -109,72 +98,135 @@ pub(super) struct GpuResources {
     pub(super) circles_quad_buffer: wgpu::Buffer,
     /// The molecule's atoms, one [`CircleInstance`] each, in every style but
     /// `Wireframe`.
-    pub(super) circles_instance_buffer: Option<wgpu::Buffer>,
-    pub(super) circles_instance_count: u32,
-    /// Allocated byte capacity of `circles_instance_buffer`, so trajectory
-    /// frames of equal size reuse it via `write_buffer` instead of reallocating.
-    pub(super) circles_instance_capacity: usize,
-    pub(super) bond_line_buffer: Option<wgpu::Buffer>,
-    pub(super) bond_line_count: u32,
-    pub(super) bond_line_capacity: usize,
-    pub(super) atom_cross_buffer: Option<wgpu::Buffer>,
-    pub(super) atom_cross_count: u32,
-    pub(super) atom_cross_capacity: usize,
+    pub(super) circles: InstanceBuffer,
+    pub(super) bond_lines: InstanceBuffer,
+    pub(super) atom_crosses: InstanceBuffer,
     /// The `BallStick` sticks, one [`CylinderInstance`] per drawn bond line.
-    pub(super) stick_instance_buffer: Option<wgpu::Buffer>,
-    pub(super) stick_instance_count: u32,
-    pub(super) stick_instance_capacity: usize,
+    pub(super) sticks: InstanceBuffer,
     /// The translucent part of a frame with per-atom styles, laid out back to
     /// front for the current view. Empty (and never allocated) otherwise.
     pub(super) translucent: TranslucentBuffers,
 }
 
-/// One growable instance buffer for each kind of translucent per-atom
-/// primitive.
-#[derive(Default)]
-pub(super) struct TranslucentBuffers {
-    pub(super) spheres: Option<wgpu::Buffer>,
-    pub(super) sphere_capacity: usize,
-    pub(super) sticks: Option<wgpu::Buffer>,
-    pub(super) stick_capacity: usize,
-    pub(super) lines: Option<wgpu::Buffer>,
-    pub(super) line_capacity: usize,
-    pub(super) crosses: Option<wgpu::Buffer>,
-    pub(super) cross_capacity: usize,
+/// The molecule's surface pipelines, with (`rim`) or without the outline.
+impl GpuResources {
+    pub(super) fn spheres(&self, rim: bool) -> &PipelineSet {
+        if rim {
+            &self.sphere_outlined_pipeline
+        } else {
+            &self.sphere_pipeline
+        }
+    }
+
+    pub(super) fn circles(&self, rim: bool) -> &PipelineSet {
+        if rim {
+            &self.circles_outlined_pipeline
+        } else {
+            &self.circles_pipeline
+        }
+    }
+
+    pub(super) fn cylinders(&self, rim: bool) -> &PipelineSet {
+        if rim {
+            &self.cylinder_outlined_pipeline
+        } else {
+            &self.cylinder_pipeline
+        }
+    }
 }
 
-/// Upload `data` into a persistent instance buffer, reusing the existing
-/// allocation via `queue.write_buffer` when it still fits. Returns the new
-/// instance count. Reusing the buffer keeps trajectory playback (fixed
-/// topology, only positions change) from reallocating a large GPU buffer every
-/// frame.
-pub(super) fn upload_instances<T: bytemuck::Pod>(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    buffer: &mut Option<wgpu::Buffer>,
-    capacity_bytes: &mut usize,
-    label: &str,
-    data: &[T],
-) -> u32 {
-    if data.is_empty() {
-        return 0;
-    }
-    let bytes: &[u8] = bytemuck::cast_slice(data);
+/// One instance buffer for each kind of translucent per-atom primitive.
+#[derive(Default)]
+pub(super) struct TranslucentBuffers {
+    pub(super) spheres: InstanceBuffer,
+    pub(super) sticks: InstanceBuffer,
+    pub(super) lines: InstanceBuffer,
+    pub(super) crosses: InstanceBuffer,
+}
 
-    let fits = buffer.is_some() && bytes.len() <= *capacity_bytes;
-    if fits {
-        queue.write_buffer(buffer.as_ref().unwrap(), 0, bytes);
-    } else {
-        *buffer = Some(
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytes,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            }),
-        );
-        *capacity_bytes = bytes.len();
+/// A growable GPU instance buffer and the number of instances in it.
+#[derive(Default)]
+pub(super) struct InstanceBuffer {
+    pub(super) buffer: Option<wgpu::Buffer>,
+    capacity_bytes: usize,
+    pub(super) count: u32,
+}
+
+impl InstanceBuffer {
+    /// Upload `data`, reusing the allocation when it fits. Empty `data` keeps
+    /// the old buffer and sets the count to zero.
+    pub(super) fn upload<T: bytemuck::Pod>(
+        &mut self,
+        render_state: &egui_wgpu::RenderState,
+        label: &str,
+        data: &[T],
+    ) {
+        self.count = data.len() as u32;
+        if data.is_empty() {
+            return;
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(data);
+        match &self.buffer {
+            Some(buffer) if bytes.len() <= self.capacity_bytes => {
+                render_state.queue.write_buffer(buffer, 0, bytes);
+            }
+            _ => {
+                self.buffer = Some(render_state.device.create_buffer_init(
+                    &wgpu::util::BufferInitDescriptor {
+                        label: Some(label),
+                        contents: bytes,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    },
+                ));
+                self.capacity_bytes = bytes.len();
+            }
+        }
     }
-    data.len() as u32
+
+    /// Draw every instance as `vertices` vertices, the instances in vertex
+    /// buffer slot 0.
+    pub(super) fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        vertices: u32,
+    ) {
+        if self.count > 0 {
+            self.draw_range(pass, pipeline, vertices, 0..self.count);
+        }
+    }
+
+    /// Draw `instances` as `vertices` vertices each, the instances in vertex
+    /// buffer slot 0.
+    pub(super) fn draw_range(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        vertices: u32,
+        instances: std::ops::Range<u32>,
+    ) {
+        if let Some(buffer) = &self.buffer {
+            pass.set_pipeline(pipeline);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..vertices, instances);
+        }
+    }
+
+    /// Draw every instance as a `Circles` quad: `quad` in slot 0, the
+    /// instances in slot 1.
+    pub(super) fn draw_quads(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        quad: &wgpu::Buffer,
+    ) {
+        if let (Some(buffer), true) = (&self.buffer, self.count > 0) {
+            pass.set_pipeline(pipeline);
+            pass.set_vertex_buffer(0, quad.slice(..));
+            pass.set_vertex_buffer(1, buffer.slice(..));
+            pass.draw(0..6, 0..self.count);
+        }
+    }
 }
 
 pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
@@ -220,13 +272,8 @@ pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
         }],
     });
 
-    // Periodic images are drawn by replaying the same geometry with a different
-    // translation. Rather than duplicating vertices (27 copies of a large
-    // molecule is not affordable) or baking an image index into the instance
-    // data (which would collide with the per-atom instance attributes the
-    // impostor pipelines already use), each image is one aligned slot in a
-    // uniform buffer selected by a dynamic offset. Cost per image: 16 bytes and
-    // one `set_bind_group`.
+    // Each periodic image is one aligned translation slot, selected by a
+    // dynamic offset.
     let image_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("offscreen-image-layout"),
         entries: &[wgpu::BindGroupLayoutEntry {
@@ -441,18 +488,10 @@ pub(super) fn create_gpu_resources(device: &wgpu::Device) -> GpuResources {
         image_bind_group,
         image_stride,
         circles_quad_buffer,
-        circles_instance_buffer: None,
-        circles_instance_count: 0,
-        circles_instance_capacity: 0,
-        bond_line_buffer: None,
-        bond_line_count: 0,
-        bond_line_capacity: 0,
-        atom_cross_buffer: None,
-        atom_cross_count: 0,
-        atom_cross_capacity: 0,
-        stick_instance_buffer: None,
-        stick_instance_count: 0,
-        stick_instance_capacity: 0,
+        circles: InstanceBuffer::default(),
+        bond_lines: InstanceBuffer::default(),
+        atom_crosses: InstanceBuffer::default(),
+        sticks: InstanceBuffer::default(),
         translucent: TranslucentBuffers::default(),
     }
 }
@@ -810,9 +849,7 @@ struct Uniforms {
 @group(0) @binding(0)
 var<uniform> uniforms: Uniforms;
 
-// Translation carrying the primary cell onto the periodic image being drawn.
-// Zero for the primary cell itself. Selected per draw by a dynamic offset, so
-// every image reuses the same geometry buffers.
+// Translation onto the periodic image being drawn (zero for the primary cell).
 struct ImageUniform {
     translation: vec3<f32>,
 };
@@ -1124,21 +1161,13 @@ fn shade_sphere(in: VSOut, r2: f32) -> FSOut {
 /// Exact ray-traced sphere and cylinder impostors. `EARLY_DEPTH_TEST` marks
 /// the fragment entry points; [`impostor_shader_source`] replaces it.
 ///
-/// Each instance is a small strip of world-space geometry whose perspective
-/// projection is guaranteed to cover the primitive's silhouette: an octagon
-/// for a sphere, a quad for a cylinder. Every fragment casts the ray from the
-/// eye through its own position, intersects the exact sphere or capped
-/// cylinder, and writes that hit's lit colour and true depth (the same `z / w`
-/// mapping the rasteriser gives the triangle overlays), so primitives
-/// interpenetrate exactly: a stick runs into a ball along the true
-/// intersection curve however close the camera is.
+/// Each instance is a world-space octagon (sphere) or quad (cylinder) that
+/// covers the primitive's silhouette; every fragment intersects its eye ray
+/// with the exact primitive and writes the hit's colour and true depth.
 ///
-/// The ray work is done in view space (eye at the origin, x right, y up, z
-/// towards the viewer: the frame `src/lighting.rs` lights in), so a hit's
-/// normal goes to the lights as it is. Depth needs no matrix either: the clip
-/// `z`/`w` of the point at parameter `s` along a fragment's ray is the eye's
-/// plus `s` times the ray's own clip delta, which is linear and so is simply
-/// interpolated from the vertices.
+/// Rays are traced in view space, the frame `src/lighting.rs` lights in. The
+/// clip `z`/`w` along a ray is linear in its parameter, so it is interpolated
+/// from the vertices.
 const IMPOSTOR_SHADER: &str = concat!(
     uniforms_wgsl!(),
     r#"
@@ -1169,9 +1198,8 @@ fn strip_corner(vi: u32) -> vec2<f32> {
 }
 
 // Octagon strip corner for vertex 0..7: the regular octagon circumscribing the
-// unit circle, in zig-zag strip order (octagon corners 0, 1, 7, 2, 6, 3, 5, 4,
-// corner k at angle (2k + 1) pi / 8). 5 % over the circle's area where the
-// square is 27 %, so 17 % fewer fragments per sphere.
+// unit circle, in zig-zag strip order (corners 0, 1, 7, 2, 6, 3, 5, 4; corner k
+// at angle (2k + 1) pi / 8).
 fn octagon_corner(vi: u32) -> vec2<f32> {
     let k = select((8u - (vi >> 1u)) & 7u, (vi + 1u) >> 1u, (vi & 1u) == 1u);
     let angle = 0.39269908 + f32(k) * 0.78539816;
@@ -1418,12 +1446,8 @@ fn vs_cylinder(
     return cylinder_vertex(vi, a, radius, b, split, color_a, color_b);
 }
 
-// Overlay cylinders (box edges, axes, pair rods) never get thinner on screen
-// than OVERLAY_MIN_RADIUS_PX: drawn at their true radius they would break up
-// into dots, then vanish, as the camera pulls back, where the line drawing
-// they replace stayed a solid pixel wide. The radius is widened for the whole
-// rod, at its far end's depth, so it is still one exact (if slightly fatter)
-// cylinder.
+// Overlay cylinders never get thinner on screen than this, so distant box
+// edges and axes stay solid. The whole rod is widened, at its far end's depth.
 const OVERLAY_MIN_RADIUS_PX: f32 = 0.6;
 
 @vertex
@@ -1537,13 +1561,10 @@ fn fs_cylinder_outlined(in: CylinderOut) -> FSOut {
 "#
 );
 
-/// [`IMPOSTOR_SHADER`], lit. With `early_depth` every fragment entry point
-/// declares conservative depth (`greater_equal`: the depth it writes is never
-/// nearer than the rasterised one, which the billboards guarantee), so the
-/// hardware can reject hidden fragments before running them, as it does for
-/// plain triangles. Needs [`wgpu::Features::SHADER_EARLY_DEPTH_TEST`]
-/// (Vulkan, GL); without it every impostor fragment is shaded and then depth
-/// tested.
+/// [`IMPOSTOR_SHADER`], lit. With `early_depth` (needs
+/// [`wgpu::Features::SHADER_EARLY_DEPTH_TEST`]) every fragment entry point
+/// declares conservative `greater_equal` depth, which the billboards
+/// guarantee, so hidden fragments are rejected before shading.
 pub(super) fn impostor_shader_source(early_depth: bool) -> String {
     let attribute = if early_depth {
         "@early_depth_test(greater_equal)"
@@ -1643,10 +1664,7 @@ mod shader_tests {
         }
     }
 
-    /// With the device feature, every impostor fragment entry point declares
-    /// conservative `greater_equal` depth (what lets hidden fragments be
-    /// rejected before shading); without it none declares anything, or the
-    /// pipeline would fail to build on a device lacking the feature.
+    /// Without the device feature no entry point may declare it.
     #[test]
     fn the_early_depth_variant_declares_conservative_depth() {
         for (early, expected) in [

@@ -1,21 +1,13 @@
 //! Per-atom drawing modes and opacity: [`AtomStyle`].
 //!
-//! A host that splits a model into parts (PDB residues, segments, chains)
-//! can draw each part its own way by giving every atom an [`AtomStyle`]
-//! through [`crate::MoleculeViewer::set_atom_styles`] (or
+//! Set them with [`crate::MoleculeViewer::set_atom_styles`] (or
 //! [`crate::InteractiveMoleculeViewport::set_atom_styles`], or
-//! [`crate::RenderFrameState::with_atom_styles`] when driving a renderer
-//! directly). `None`, the default, draws every atom in the renderer's global
-//! style, exactly as before the list existed, and costs nothing.
+//! [`crate::RenderFrameState::with_atom_styles`]). `None`, the default, draws
+//! every atom in the renderer's global style.
 //!
-//! With a list, each atom is drawn in its own [`AtomMode`], and a bond is
-//! drawn half and half: each half in the mode of the atom at its end, the way
-//! its colours are already split. [`AtomStyle::opacity`] fades an atom and its
-//! bond halves; translucent geometry is drawn after the opaque geometry,
-//! sorted back to front, so the atoms behind show through.
-//!
-//! Every renderer reads the list; each maps the modes onto its own styles (see
-//! [`AtomMode`]).
+//! With a list, each atom is drawn in its own [`AtomMode`] and each bond half
+//! in the mode of its atom. [`AtomStyle::opacity`] fades an atom and its bond
+//! halves; translucent geometry is drawn after the opaque, back to front.
 
 use crate::offscreen_renderer::RenderStyle;
 
@@ -60,7 +52,7 @@ impl AtomMode {
     }
 
     /// What this mode draws on its half of a bond.
-    pub(crate) fn half_bond(self) -> HalfBond {
+    fn half_bond(self) -> HalfBond {
         match self {
             AtomMode::BallStick => HalfBond::Stick,
             AtomMode::Spheres => HalfBond::None,
@@ -106,10 +98,8 @@ impl AtomStyle {
     }
 }
 
-/// The style of atom `index`: its entry in `styles`, or — past the end of the
-/// list — an opaque atom in `fallback`, the renderer's global mode. An atom a
-/// list does not describe is drawn as if there were no list, rather than
-/// vanishing.
+/// The style of atom `index`: its entry in `styles`, or past the end an
+/// opaque atom in `fallback`, the renderer's global mode.
 #[inline]
 pub(crate) fn atom_style_at(styles: &[AtomStyle], index: usize, fallback: AtomMode) -> AtomStyle {
     styles
@@ -176,19 +166,15 @@ pub(crate) struct DepthRun<K> {
     pub end: u32,
 }
 
-/// Order `items` back to front (farthest first) and cut the order into runs
-/// of one kind, each one draw call.
+/// Order `items` back to front and cut the order into runs of one kind, each
+/// one draw call.
 ///
-/// Exactly back to front as long as that takes at most `max_runs` draws.
-/// Past that (a large translucent region of mixed kinds), the order is cut
-/// into slabs of consecutive depth, and inside each slab the kinds are drawn
-/// one after the other (in the order of `rank`), each back to front: the
-/// number of draws stays bounded and only primitives at nearly the same depth
-/// can blend out of order.
+/// Exact while that takes at most `max_runs` draws; past that, the order is
+/// cut into depth slabs and inside each slab the kinds are drawn in `rank`
+/// order, each back to front.
 ///
-/// Returns the runs; `per_kind` receives, for each item in drawing order, its
-/// original `(kind, index)`, so the caller can lay out each kind's instances
-/// in run order.
+/// Returns the runs; `per_kind` receives each item's original `(kind, index)`
+/// in drawing order.
 pub(crate) fn order_back_to_front<K: Copy + Eq>(
     items: &mut [DepthItem<K>],
     max_runs: usize,

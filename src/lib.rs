@@ -50,17 +50,9 @@
 //! directly.
 
 /// Ångström → nanometer conversion factor.
-///
-/// This crate works in nanometers throughout (see the crate-level docs). File
-/// formats that store Ångström are converted by this factor on load; callers
-/// writing their own parsers should apply it themselves rather than
-/// re-declaring the constant.
 pub const ANGSTROM_TO_NM: f32 = 0.1;
 
 /// Nanometer → Ångström conversion factor, the inverse of [`ANGSTROM_TO_NM`].
-///
-/// Useful when writing this crate's nanometer coordinates back out to a format
-/// that stores Ångström (PDB, MOL2).
 pub const NM_TO_ANGSTROM: f32 = 10.0;
 
 pub mod additional_render;

@@ -20,13 +20,8 @@ pub struct SphereSet {
     pub spheres: Vec<OverlaySphere>,
 }
 
-/// Sphere sets to draw.
-///
-/// The viewer renders bonds and answers picks for exactly one molecule, so this
-/// is how an application shows additional structures alongside it — other loaded
-/// files, a reference pose, a docked ligand. Alpha travels per sphere, so a
-/// whole set can be faded by the application without touching the main
-/// molecule's opacity.
+/// Sphere sets to draw beside the molecule (other structures, a reference
+/// pose). Alpha is per sphere.
 #[derive(Clone, Debug, Default)]
 pub struct SphereSetState {
     pub sets: Vec<SphereSet>,

@@ -16,10 +16,6 @@
 //!
 //! Every stroke has one radius ([`SkeletonParams::stroke_radius`]) and one
 //! gap ([`SkeletonParams::gap`]); blobs are fixed multiples of the radius.
-//!
-//! It is a separate renderer with its own pipelines and targets, sharing only
-//! the input side with the other renderers: it implements
-//! [`crate::MoleculeRenderer`] and reads the same [`crate::RenderFrameState`].
 
 mod renderer;
 pub mod skeleton;

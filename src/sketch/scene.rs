@@ -14,7 +14,7 @@ use std::collections::HashMap;
 pub(crate) const LICORICE_RADIUS: f32 = 0.026;
 
 /// At most this many neighbours shade an atom.
-pub(crate) const MAX_NEIGHBOURS: usize = 10;
+const MAX_NEIGHBOURS: usize = 10;
 
 /// One atom sphere or bond cylinder, as the shaders see it (see `Prim` in
 /// `common.wgsl`).
@@ -90,7 +90,7 @@ fn bond_radius(render_style: RenderStyle) -> Option<f32> {
 /// The sketch's own style an atom of per-atom `mode` is drawn in: its
 /// ball-and-stick, its `Circles` spheres (no stick), its licorice for
 /// wireframe.
-pub(crate) fn render_style_of(mode: AtomMode) -> RenderStyle {
+fn render_style_of(mode: AtomMode) -> RenderStyle {
     match mode {
         AtomMode::BallStick => RenderStyle::BallStick,
         AtomMode::Spheres => RenderStyle::Circles,
@@ -410,7 +410,7 @@ fn build_per_atom(
 /// For every sphere, the spheres touching or overlapping it (nearest first,
 /// at most [`MAX_NEIGHBOURS`]). Returns per-sphere `(offset, count)` into
 /// the flat index list.
-pub(crate) fn neighbour_lists(spheres: &[GpuPrim]) -> (Vec<(u32, u32)>, Vec<u32>) {
+fn neighbour_lists(spheres: &[GpuPrim]) -> (Vec<(u32, u32)>, Vec<u32>) {
     let max_r = spheres.iter().map(|s| s.p0[3]).fold(0.0f32, f32::max);
     let mut lists = vec![(0u32, 0u32); spheres.len()];
     let mut flat = Vec::new();

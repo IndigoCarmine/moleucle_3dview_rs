@@ -4,7 +4,6 @@ use crate::molecule::{Atom, Molecule};
 use crate::periodic::PeriodicImages;
 use crate::spatial_grid::SpatialGrid;
 use crate::AdditionalRender;
-// Viewer no longer owns shared state; state is passed in by the caller (viewport or user).
 use lin_alg::f32::Vec3;
 use std::sync::{Arc, Mutex};
 
@@ -19,12 +18,8 @@ pub enum ViewerEvent {
 /// The fourth component is the alpha channel (1.0 = opaque, 0.0 = transparent).
 pub type ColorFn = fn(&Atom, bool) -> (f32, f32, f32, f32);
 
-/// Default color function based on element type. Fully opaque (alpha = 1.0).
-///
-/// Matching is case-insensitive, like [`crate::vdw_radius`]. The loaders in this
-/// crate uppercase element symbols, but callers building `Atom`s by hand are
-/// free to use the conventional mixed case ("Cl"), and both must colour the
-/// same — an exact-case `"Cl"` arm here was simply unreachable.
+/// Default color function based on element type (case-insensitive). Fully
+/// opaque.
 pub fn default_color_fn(atom: &Atom, _is_selected: bool) -> (f32, f32, f32, f32) {
     match atom.element.trim().as_bytes() {
         [b'C' | b'c'] => (0.1, 0.1, 0.1, 1.0), // Black/Dark Grey
@@ -70,10 +65,8 @@ pub struct MoleculeViewer {
     /// Periodic images the molecule is replicated into. See
     /// [`MoleculeViewer::set_periodic_images`].
     periodic_images: Option<PeriodicImages>,
-    /// Spatial index for ray picking, built lazily and rebuilt when `revision`
-    /// changes. Behind a `Mutex` because `pick` takes `&self` — building it
-    /// there rather than eagerly in `set_molecule` keeps loading a molecule you
-    /// never click on free.
+    /// Spatial index for ray picking, built lazily by `pick` (hence the
+    /// `Mutex`) and keyed by `revision`.
     pick_grid: Mutex<Option<(u64, Arc<SpatialGrid>)>>,
 }
 
@@ -119,16 +112,9 @@ impl MoleculeViewer {
         }
     }
 
-    /// A counter that changes whenever anything the built-in molecule geometry
-    /// is built from changes: the molecule itself, its positions, the color
-    /// function, the whole-molecule opacity, or the per-atom radius / color
-    /// overrides.
-    ///
-    /// The renderer keys its geometry cache on this, so it is the single answer
-    /// to "does the cached geometry still describe this viewer?". Callers
-    /// mutating the molecule through [`Self::molecule`] directly — the field is
-    /// public — must call [`Self::mark_changed`] afterwards, or the renderer
-    /// will keep drawing the previous geometry.
+    /// A counter that changes whenever anything the molecule geometry is built
+    /// from changes; the renderer keys its geometry cache on it. After mutating
+    /// the public `molecule` field directly, call [`Self::mark_changed`].
     #[inline]
     pub fn revision(&self) -> u64 {
         self.revision
@@ -175,14 +161,11 @@ impl MoleculeViewer {
     /// Set (or clear) the per-atom drawing mode and opacity (see
     /// [`crate::atom_style`]).
     ///
-    /// `None` (the default) draws every atom in the renderer's global style,
-    /// exactly as without this list, and costs nothing per frame. With a
-    /// list, atom `i` is drawn in `styles[i].mode` and faded by
-    /// `styles[i].opacity`; each bond half follows the atom at its end.
-    /// Atoms past the end of the list are drawn in the global style, opaque.
-    /// An atom of opacity `0` is not drawn and cannot be picked.
-    ///
-    /// Indices never renumber, as with [`Self::set_visible_atoms`].
+    /// `None` (the default) draws every atom in the renderer's global style.
+    /// With a list, atom `i` is drawn in `styles[i].mode` and faded by
+    /// `styles[i].opacity`; each bond half follows its atom. Atoms past the
+    /// end are drawn in the global style, opaque. An atom of opacity `0` is
+    /// neither drawn nor pickable.
     pub fn set_atom_styles(&mut self, styles: Option<Vec<AtomStyle>>) {
         self.atom_styles = styles;
         self.bump_revision();
@@ -208,17 +191,11 @@ impl MoleculeViewer {
 
     /// Hide part of the molecule without rebuilding it.
     ///
-    /// `None` shows everything (the default, and allocation-free). With a mask,
-    /// `mask[i] == false` hides atom `i` and every bond incident to it.
+    /// `None` shows everything (the default). With a mask, `mask[i] == false`
+    /// hides atom `i` and its bonds; atoms past the end stay visible.
     ///
-    /// **Indices never renumber.** Picking results, [`Self::set_atom_radii`],
-    /// [`Self::set_atom_colors`], [`Self::update_positions`] and every
-    /// `AdditionalRender` continue to address the full molecule, so a caller
-    /// showing a subset does not have to maintain a parallel index space —
-    /// which is the whole point of doing this here rather than by pushing a
-    /// filtered copy of the molecule.
-    ///
-    /// A mask shorter than the molecule leaves the remaining atoms visible.
+    /// **Indices never renumber**: picking, per-atom overrides,
+    /// [`Self::update_positions`] and overlays keep full-molecule indices.
     pub fn set_visible_atoms(&mut self, visible: Option<Vec<bool>>) {
         self.visible_count = visible
             .as_ref()
@@ -251,13 +228,8 @@ impl MoleculeViewer {
     /// Draw the molecule in periodic images of a simulation cell as well as in
     /// the primary cell.
     ///
-    /// The geometry is uploaded once and drawn once per image with a different
-    /// translation, so replicating costs draw calls but no extra memory and no
-    /// CPU rebuild — which is what makes it usable on systems where duplicating
-    /// the atoms 27 times would not be.
-    ///
-    /// Picking sees the images too: clicking a replica selects the atom it is a
-    /// copy of, in primary-cell indices.
+    /// Each image redraws the same geometry translated. Clicking a replica
+    /// picks the atom it copies, in primary-cell indices.
     pub fn set_periodic_images(&mut self, images: Option<PeriodicImages>) {
         self.periodic_images = images.filter(|images| !images.is_trivial());
         // Only the draw translation changes, not the geometry -- but picking
@@ -276,10 +248,6 @@ impl MoleculeViewer {
     }
 
     /// The loaded molecule, if any.
-    ///
-    /// The viewer owns the one copy an application needs: reading through here
-    /// rather than keeping a parallel `Molecule` beside it is what keeps a
-    /// large system's atom array from existing twice.
     pub fn molecule(&self) -> Option<&Molecule> {
         self.molecule.as_ref()
     }
@@ -298,11 +266,8 @@ impl MoleculeViewer {
         self.molecule.take()
     }
 
-    /// Update the loaded molecule's atom positions in place for trajectory
-    /// playback. Elements, bonds and metadata are untouched, so feeding
-    /// successive frames reuses all existing storage. `positions` must match
-    /// the atom count and be in the crate's nanometer units. Returns `Err` if
-    /// no molecule is loaded or the count mismatches.
+    /// Update the atom positions (nm) in place, e.g. for trajectory playback.
+    /// Returns `Err` if no molecule is loaded or the count mismatches.
     pub fn update_positions(&mut self, positions: &[Vec3]) -> Result<(), String> {
         let mol = self
             .molecule
@@ -337,19 +302,13 @@ impl MoleculeViewer {
     }
 
     /// Ray-test the molecule and report the nearest atom or bond hit.
-    ///
-    /// `ray_dir` must be normalised (which is what
-    /// [`crate::Camera::ray_from_screen`] returns), so the intersection
-    /// parameter is a distance.
+    /// `ray_dir` must be normalised.
     pub fn pick(&self, ray_origin: Vec3, ray_dir: Vec3) -> Option<ViewerEvent> {
         let mut closest_t = f32::MAX;
         let mut picked = None;
 
-        // Testing the ray against a molecule translated into an image is the
-        // same as testing the *translated ray* against the molecule where it
-        // is, so every image reuses the one spatial grid. The direction is
-        // unchanged, so the hit distances stay directly comparable and the
-        // nearest hit across all images wins -- which is what the user sees.
+        // Each image tests the inversely translated ray against the one grid;
+        // the nearest hit across images wins.
         match self.periodic_images.as_ref() {
             Some(images) => {
                 for translation in images.translations() {
@@ -369,9 +328,6 @@ impl MoleculeViewer {
 
     /// Ray-test the primary cell, keeping `closest_t`/`picked` if nothing here
     /// beats what is already there.
-    ///
-    /// Reported indices are always primary-cell indices, so clicking a periodic
-    /// replica selects the atom it is a copy of.
     fn pick_in_image(
         &self,
         ray_origin: Vec3,
@@ -383,16 +339,10 @@ impl MoleculeViewer {
             let Some(mol) = &self.molecule else {
                 return;
             };
-            // Atoms, through the spatial grid: walk the cells the ray actually
-            // crosses, nearest first, and stop as soon as no unvisited cell can
-            // contain anything closer. A linear scan here cost one ray-sphere
-            // test per atom per pointer move -- millions, on an MD system.
+            // Atoms, through the spatial grid, nearest cells first.
             let grid = self.atom_pick_grid();
 
-            // Whole-molecule rejection first. `for_each_along_ray` already does
-            // its own slab test, but the bond scan below has no such guard, and
-            // with periodic images this runs once per image -- most of which the
-            // ray misses entirely.
+            // Whole-molecule rejection first (the bond scan has no other guard).
             let (min, max) = grid.bounds();
             let bounds_center = (min + max) * 0.5;
             let bounds_radius = (max - bounds_center).magnitude();
@@ -431,16 +381,7 @@ impl MoleculeViewer {
                 true
             });
 
-            // Bonds. The radius must match what the ball-and-stick style draws
-            // its sticks at (`ball_stick_style::build_vertices`, which uses the
-            // same `default_ball_stick_bond_radius()`), or bonds become
-            // clickable somewhere other than where they appear.
-            //
-            // Left as a linear scan: bonds are not in the grid, and a molecule
-            // with bonds is one whose connectivity came from a file, which caps
-            // it well below the atom counts that made the atom scan a problem.
-            // The enclosing-sphere prefilter below rejects most of them for
-            // about a quarter of the cost of the full cylinder test.
+            // Bonds, by linear scan, at the radius the sticks are drawn with.
             let radius = default_ball_stick_bond_radius();
             for (i, bond) in mol.bonds.iter().enumerate() {
                 let (index_a, index_b) = bond.endpoints();
@@ -507,10 +448,7 @@ impl MoleculeViewer {
     }
 
     /// The radius picking tests atom `index` against: the ball-and-stick
-    /// radius, as always without per-atom styles. With them, a `Spheres` atom
-    /// is picked over the sphere it is drawn as (its per-atom radius, else
-    /// half its van der Waals radius) and a `BallStick` atom over its ball
-    /// (its per-atom radius, else the ball-and-stick radius).
+    /// radius, or with per-atom styles the radius the atom is drawn at.
     fn pick_radius(&self, index: usize, atom: &Atom) -> f32 {
         let default = || ball_stick_radius(&atom.element, false);
         let Some(styles) = self.atom_styles.as_deref() else {
