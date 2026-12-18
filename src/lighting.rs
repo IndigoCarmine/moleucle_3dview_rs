@@ -1,10 +1,7 @@
-//! The lighting every lit pipeline shares: mesh atoms and bonds, sphere
-//! impostors, instanced bond cylinders, and the triangle and impostor overlays.
+//! The lighting every lit pipeline shares.
 //!
-//! All lights are fixed in *view space* — x to the right of the screen, y up,
-//! z towards the viewer — so they follow the camera like a headlight: whatever
-//! side of the model faces the viewer is the side that is lit, however the
-//! model or the camera has been turned. Nothing here depends on the world axes.
+//! All lights are fixed in *view space* (x right, y up, z towards the viewer),
+//! so they follow the camera.
 //!
 //! The rig, as a multiplier on the surface colour:
 //!
@@ -16,13 +13,8 @@
 //! * a white Blinn–Phong highlight from the key ([`SPECULAR`],
 //!   [`SHININESS`]), added on top of the colour.
 //!
-//! Over the half of a sphere the viewer can see, the colour multiplier runs
-//! from about 1.0 (facing the viewer, slightly towards the key) down to about
-//! 0.44 (edge-on, on the side away from both lights): spheres and cylinders
-//! keep a clear light-to-shade gradient, and nothing visible falls to black.
-//!
-//! [`wgsl`] emits the same rig as WGSL from these constants, so the shaders
-//! and the tests here cannot drift apart.
+//! On the visible half of a sphere the multiplier runs from about 1.0 down to
+//! about 0.44. [`wgsl`] emits the same rig as WGSL from these constants.
 
 /// Colour multiplier every visible surface gets whatever its orientation.
 pub const AMBIENT: f32 = 0.32;

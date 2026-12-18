@@ -3,21 +3,11 @@
 use crate::overlays::SimulationCellState;
 use lin_alg::f32::Vec3;
 
-/// Upper bound on how many images a single frame will draw.
-///
-/// Each image is a full redraw of the molecule's geometry, so the cost is in
-/// draw calls and fill rate rather than memory — but it is still linear, and a
-/// mistyped replication count should degrade rather than lock up the UI. 9x9x9
-/// is far past anything worth looking at.
+/// Upper bound on how many images a single frame will draw (9x9x9).
 pub const MAX_PERIODIC_IMAGES: usize = 729;
 
-/// How far to replicate the molecule along each cell vector.
-///
-/// The molecule's geometry is uploaded once and drawn once per image with a
-/// different translation, so an image costs no extra vertex memory — only its
-/// draw calls. That is the whole reason this lives in the renderer instead of
-/// being done by duplicating atoms upstream: at MD scale, 27 copies of a
-/// million-atom system is not something a CPU-side replication can afford.
+/// How far to replicate the molecule along each cell vector. Each image
+/// redraws the same uploaded geometry, translated.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PeriodicImages {
     /// The cell being replicated along. Its vectors are what an image is
@@ -26,12 +16,6 @@ pub struct PeriodicImages {
     /// How many cells to draw along each cell vector, the primary cell
     /// included. `[1, 1, 1]` draws only the original; `[3, 3, 3]` draws it
     /// surrounded by its 26 neighbours; `[2, 2, 2]` draws an eight-cell block.
-    ///
-    /// A total rather than a per-side count, so every size is reachable — a
-    /// per-side count can only ever produce odd numbers of cells.
-    ///
-    /// Per-axis because systems are often periodic in only some directions — a
-    /// membrane or a slab wants replication in the plane but not through it.
     pub cells: [u32; 3],
 }
 
@@ -61,10 +45,6 @@ impl PeriodicImages {
     }
 
     /// Every image's translation, primary cell first.
-    ///
-    /// The primary cell leads so that a renderer drawing images in order draws
-    /// the real molecule before its copies — which matters for translucency,
-    /// where draw order is visible.
     pub fn translations(&self) -> impl Iterator<Item = Vec3> + '_ {
         let cell = self.cell;
         self.indices()
@@ -92,13 +72,8 @@ impl PeriodicImages {
             .take(MAX_PERIODIC_IMAGES)
     }
 
-    /// The image indices covering `cells` cells along one axis.
-    ///
-    /// Kept as centred on the primary cell as the count allows, so an odd count
-    /// surrounds it evenly and an even one puts the spare cell on the positive
-    /// side. Centring matters because the point of replicating is usually to
-    /// see what a structure's *neighbours* look like, and a block growing in one
-    /// direction only would leave it in a corner.
+    /// The image indices covering `cells` cells along one axis, centred on the
+    /// primary cell (an even count puts the spare cell on the positive side).
     fn span(cells: u32) -> std::ops::RangeInclusive<i32> {
         let n = cells.max(1) as i32;
         -((n - 1) / 2)..=(n / 2)

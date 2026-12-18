@@ -1,16 +1,7 @@
 //! The interface every molecule renderer offers to its host.
 //!
-//! [`MoleculeRenderer`] is exactly the set of operations
-//! [`crate::InteractiveMoleculeViewport`] (and applications that drive a
-//! renderer directly) call on a renderer, so a host written against it can
-//! switch between the fast interactive [`OffscreenRenderer`] and the
-//! presentation-quality [`crate::PresentationRenderer`] without changing
-//! anything else.
-//!
-//! Dispatch is static: the viewport is generic over the renderer
-//! (`InteractiveMoleculeViewport<R: MoleculeRenderer = OffscreenRenderer>`), so
-//! the trait adds no indirection on the render path. The implementation for
-//! [`OffscreenRenderer`] forwards to its inherent methods one to one.
+//! A host written against [`MoleculeRenderer`] can switch between
+//! [`OffscreenRenderer`] and e.g. [`crate::PresentationRenderer`] unchanged.
 
 use crate::additional_render::AdditionalRender;
 use crate::frame_state::RenderFrameState;
@@ -34,12 +25,9 @@ pub const DEFAULT_MESH_RESOLUTION: usize = 16;
 ///   **premultiplied** alpha, exactly [`Self::size`] pixels large.
 /// - [`Self::read_rgba`] returns those same bytes, top-down and tightly packed.
 ///
-/// The input side is shared by every renderer: a [`RenderFrameState`]
-/// (molecule, camera, style, colours, visibility, periodic images, shared
-/// overlay state) plus the registered [`AdditionalRender`] overlays. What a
-/// renderer draws from it — atoms and bonds, or something more abstract — is
-/// its own business. Only the required methods have to be implemented; the
-/// tessellation / LOD / outline knobs default to "not supported".
+/// The input is a [`RenderFrameState`] plus the registered
+/// [`AdditionalRender`] overlays. The optional methods default to "not
+/// supported".
 pub trait MoleculeRenderer {
     /// Create the GPU resources on first use and (re)size the output target.
     fn ensure_resources(
@@ -77,11 +65,7 @@ pub trait MoleculeRenderer {
     /// Register an overlay. Its [`crate::Scene`] output is drawn every frame.
     fn add_additional_render(&mut self, render: Box<dyn AdditionalRender>);
 
-    // --- Optional knobs -----------------------------------------------------
-    //
-    // Mesh resolution, LOD and the outline only mean something to some
-    // renderers. The defaults describe a renderer without them: fixed
-    // quality, no LOD, no outline. Hosts may call them unconditionally.
+    // --- Optional knobs: the defaults describe a renderer without them ------
 
     /// Sphere/cylinder tessellation, for renderers that tessellate.
     fn mesh_resolution(&self) -> usize {
@@ -127,12 +111,7 @@ pub trait MoleculeRenderer {
 
     /// A sphere `(centre, radius)` around everything the registered overlays
     /// drew in the last frame (one periodic image), or `None` when they drew
-    /// nothing or the renderer does not track it.
-    ///
-    /// [`crate::InteractiveMoleculeViewport`] fits the camera's near/far clip
-    /// planes around the molecule and this, so overlays that reach past the
-    /// atoms (a simulation cell, axes) are not clipped. It lags the overlays
-    /// by at most one frame.
+    /// nothing or the renderer does not track it. Used to fit the clip planes.
     fn overlay_bounding_sphere(&self) -> Option<(Vec3, f32)> {
         None
     }

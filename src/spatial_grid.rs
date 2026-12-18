@@ -1,13 +1,6 @@
 //! Uniform spatial grid over atom positions, in compressed-row (CSR) layout.
 //!
-//! Two things in this crate need "which atoms are near here?" over hundreds of
-//! thousands to millions of atoms: bond inference at load time, and ray picking
-//! on every pointer move. Both were linear scans over every atom.
-//!
-//! The grid is stored as a prefix-sum `cell_starts` plus a flat `atom_ids`
-//! array rather than a `HashMap<(i32, i32, i32), Vec<usize>>`: one allocation
-//! each instead of one `Vec` per occupied cell, contiguous iteration, and no
-//! hashing per lookup. At GROMACS scale that difference is most of the point.
+//! Used by bond inference and ray picking.
 
 use crate::molecule::Atom;
 use lin_alg::f32::Vec3;
@@ -86,21 +79,15 @@ pub(crate) struct SpatialGrid {
 }
 
 impl SpatialGrid {
-    /// Grid holding each atom in exactly the cell containing its centre.
-    ///
-    /// Pair with [`Self::for_each_near`], which searches the 3x3x3 block of
-    /// cells and is therefore exact as long as `cell_size` is at least the
-    /// largest interaction distance.
+    /// Grid holding each atom in the cell containing its centre, for
+    /// [`Self::for_each_near`] (`cell_size` >= the largest interaction
+    /// distance).
     pub(crate) fn points(atoms: &[Atom], cell_size: f32) -> Self {
         Self::build(atoms, cell_size, |_| 0.0)
     }
 
-    /// Grid holding each atom in *every* cell its bounding sphere overlaps.
-    ///
-    /// Pair with [`Self::for_each_along_ray`]: because a sphere is listed in
-    /// every cell it reaches into, a ray only has to look at the cells it
-    /// actually passes through — no neighbourhood dilation, and no chance of
-    /// missing a sphere whose centre sits in a cell the ray misses.
+    /// Grid holding each atom in every cell its bounding sphere overlaps, for
+    /// [`Self::for_each_along_ray`].
     pub(crate) fn spheres(
         atoms: &[Atom],
         cell_size: f32,
@@ -223,10 +210,8 @@ impl SpatialGrid {
         &self.atom_ids[start..end]
     }
 
-    /// Call `f` with every atom in the 3x3x3 block of cells around `position`.
-    ///
-    /// Atoms outside the interaction distance are still reported — this narrows
-    /// the candidate set, it does not answer the query.
+    /// Call `f` with every atom in the 3x3x3 block of cells around `position`
+    /// (candidates, not filtered by distance).
     pub(crate) fn for_each_near(&self, position: Vec3, mut f: impl FnMut(u32)) {
         let dims = self.layout.dims;
         let c = self.layout.coords_of(position);
@@ -254,12 +239,8 @@ impl SpatialGrid {
 
     /// Walk the cells a ray passes through, nearest first (Amanatides & Woo).
     ///
-    /// `f` receives each cell's atoms along with the ray parameter at which the
-    /// ray *enters* that cell, and returns `false` to stop. That parameter is
-    /// what makes early exit sound: once a hit closer than the current cell's
-    /// entry distance has been found, no later cell can improve on it.
-    ///
-    /// `direction` must be normalised, so the parameter is a distance.
+    /// `f` receives each cell's atoms and the distance at which the ray enters
+    /// the cell, and returns `false` to stop. `direction` must be normalised.
     pub(crate) fn for_each_along_ray(
         &self,
         origin: Vec3,
