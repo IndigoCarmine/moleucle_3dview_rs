@@ -24,10 +24,8 @@
 //! multiple bonds, the hydrogen count, planarity and bond lengths, so it works
 //! on Kekulé MOL2, on PDB without CONECT orders and on files without hydrogens.
 //!
-//! Every step is linear in the number of atoms and bonds (one bridge search
-//! for rings, BFS for components, a long-path decomposition for chains, a
-//! trail decomposition of the ring bonds); only [`RingMode::Plate`] adds a
-//! depth-limited BFS per ring bond to find the rings to fill.
+//! Every step is linear in the number of atoms and bonds, except
+//! [`RingMode::Plate`]'s depth-limited BFS per ring bond.
 
 use crate::molecule::Molecule;
 use lin_alg::f32::Vec3;

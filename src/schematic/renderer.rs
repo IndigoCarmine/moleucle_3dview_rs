@@ -1,8 +1,5 @@
-//! [`SchematicRenderer`]: the GPU side of the schematic style.
-//!
-//! Completely separate from [`crate::OffscreenRenderer`]: its own pipelines,
-//! shaders, targets and caches. Nothing here is touched by the default
-//! renderer's render path, so its speed is unaffected.
+//! [`SchematicRenderer`]: the GPU side of the schematic style, with its own
+//! pipelines, shaders, targets and caches.
 
 use egui::TextureId;
 use egui_wgpu::wgpu;
@@ -161,9 +158,8 @@ struct CacheKey {
 /// molecule's skeleton ([`Skeleton`]) as soft, flat-shaded capsules and blobs
 /// on an off-white background, with no atoms or hydrogens.
 ///
-/// Implements the same [`MoleculeRenderer`] trait as
-/// [`crate::OffscreenRenderer`] and takes the same [`RenderFrameState`], so it
-/// plugs into [`crate::InteractiveMoleculeViewport::with_renderer`] unchanged:
+/// A [`MoleculeRenderer`], so it plugs into
+/// [`crate::InteractiveMoleculeViewport::with_renderer`]:
 ///
 /// ```no_run
 /// # use moleucle_3dview_rs::{InteractiveMoleculeViewport, schematic::SchematicRenderer};
@@ -789,16 +785,10 @@ impl SchematicRenderer {
 
     /// Render `frame` to a `width`×`height` image for export.
     ///
-    /// Exports are always transparent: whatever `frame.clear_color` says,
-    /// nothing is painted behind the molecule, and the gaps the halo pass
-    /// cuts between strokes are real alpha-0 holes, not background-coloured
-    /// paint. Edges are box-filtered from the supersampled target in
-    /// premultiplied linear light and come back as **straight** alpha (no
-    /// 8-bit un-premultiply, so no fringes), top-down RGBA8, ready for a PNG
-    /// encoder. The on-screen texture keeps the palette background.
-    ///
-    /// The output target is resized for the export and put back to its
-    /// previous size afterwards; the next interactive frame redraws it.
+    /// Exports are always transparent (the gaps between strokes are alpha-0
+    /// holes) and come back as top-down RGBA8 with **straight** alpha, ready
+    /// for a PNG encoder. The output target is restored to its previous size
+    /// afterwards.
     pub fn export_image(
         &mut self,
         render_state: &egui_wgpu::RenderState,

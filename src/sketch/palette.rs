@@ -1,8 +1,7 @@
 //! What each drawing medium puts down for each element.
 //!
-//! All colours are sRGB (gamma-encoded) straight RGB in `0.0..=1.0`, like the
-//! rest of the crate; the sketch shaders mix them as pigments in that space,
-//! which is close to how translucent media layer on paper.
+//! All colours are sRGB straight RGB in `0.0..=1.0`; the shaders mix them as
+//! pigments in that space.
 
 use super::SketchStyle;
 
