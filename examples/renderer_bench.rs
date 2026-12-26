@@ -257,15 +257,14 @@ fn main() {
                 let mut first = 0.0;
                 for frame_index in 0..frames + 3 {
                     camera.orbit(0.01, 0.004);
-                    let rotation = camera.camera_rotation();
                     let frame = RenderFrameState::new(
                         Some(&molecule),
                         camera.view_projection().data,
                         Some(camera.position()),
                         camera.fov_y(),
-                        rotation.rotate_vec(Vec3::new(1.0, 0.0, 0.0)),
-                        rotation.rotate_vec(Vec3::new(0.0, 1.0, 0.0)),
-                        rotation.rotate_vec(Vec3::new(0.0, 0.0, 1.0)),
+                        camera.right(),
+                        camera.up(),
+                        camera.forward(),
                         default_color_fn,
                         Some(&shared),
                         style,

@@ -544,7 +544,9 @@ fn create_vertex_pipeline(
         }),
         primitive: wgpu::PrimitiveState {
             topology,
-            front_face: wgpu::FrontFace::Ccw,
+            // The crate's meshes (`Mesh::new_sphere`, ...) list their corners
+            // clockwise as seen from outside.
+            front_face: wgpu::FrontFace::Cw,
             cull_mode,
             ..Default::default()
         },

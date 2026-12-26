@@ -12,6 +12,8 @@ impl Vertex {
     }
 }
 
+/// A triangle mesh. The corners of a triangle go **clockwise** as seen from its
+/// front (outside); [`crate::OffscreenRenderer`] does not draw the back.
 #[derive(Clone, Debug, Default)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,

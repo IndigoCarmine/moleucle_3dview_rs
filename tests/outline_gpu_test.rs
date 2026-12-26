@@ -55,15 +55,14 @@ fn render(
     shot: &Shot<'_>,
 ) -> Vec<u8> {
     let camera = &shot.camera;
-    let rotation = camera.camera_rotation();
     let frame = RenderFrameState::new(
         Some(shot.molecule),
         camera.view_projection().data,
         Some(camera.position()),
         camera.fov_y(),
-        rotation.rotate_vec(Vec3::new(1.0, 0.0, 0.0)),
-        rotation.rotate_vec(Vec3::new(0.0, 1.0, 0.0)),
-        rotation.rotate_vec(Vec3::new(0.0, 0.0, 1.0)),
+        camera.right(),
+        camera.up(),
+        camera.forward(),
         default_color_fn,
         None,
         shot.style,
@@ -347,8 +346,9 @@ fn ballstick_outline_is_a_rim_of_constant_width_inside_balls_and_stick() {
         "turning the outline off restores the plain image"
     );
 
-    let (left_x, cy) = project(&shot.camera, Vec3::new(-HALF_BOND, 0.0, 0.0));
-    let (right_x, _) = project(&shot.camera, Vec3::new(HALF_BOND, 0.0, 0.0));
+    // Looking along +z, +x is on the left.
+    let (left_x, cy) = project(&shot.camera, Vec3::new(HALF_BOND, 0.0, 0.0));
+    let (right_x, _) = project(&shot.camera, Vec3::new(-HALF_BOND, 0.0, 0.0));
     let c = SIZE / 2;
     assert!(
         (30..60).contains(&(c - left_x)) && (30..60).contains(&(right_x - c)),

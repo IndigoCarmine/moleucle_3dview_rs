@@ -56,6 +56,16 @@ nanometers). The conversion factor is exported as `ANGSTROM_TO_NM` for callers w
 their own parsers, and the `_angstrom` position setters are the only entry points that
 take Ångström.
 
+## Handedness
+
+Coordinates are right-handed and are shown as they are, so chirality and the sense
+of a helix can be read off the screen. The default camera looks along **+z** with
+**+y** up, which puts **+x on the left**. Up to 0.14.0 the picture was its own mirror
+image: figures made with those versions show the wrong enantiomer.
+
+A host that builds a `RenderFrameState` itself should pass `camera.right()`,
+`camera.up()` and `camera.forward()`.
+
 ## Usage
 
 `InteractiveMoleculeViewport` is the type applications use: it owns the camera, the

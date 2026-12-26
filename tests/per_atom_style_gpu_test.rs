@@ -54,9 +54,8 @@ fn camera() -> OrbitalCamera {
 
 /// The camera's right, up and towards-the-eye directions in the world.
 fn axes(camera: &OrbitalCamera) -> (Vec3, Vec3, Vec3) {
-    let rotation = camera.camera_rotation();
-    let right = rotation.rotate_vec(Vec3::new(1.0, 0.0, 0.0));
-    let up = rotation.rotate_vec(Vec3::new(0.0, 1.0, 0.0));
+    let right = camera.right();
+    let up = camera.up();
     let towards_eye = (camera.position() - camera.center).to_normalized();
     (right, up, towards_eye)
 }
@@ -125,15 +124,14 @@ fn frame<'a>(
     camera: &OrbitalCamera,
     inputs: &Inputs<'a>,
 ) -> RenderFrameState<'a> {
-    let rotation = camera.camera_rotation();
     let frame = RenderFrameState::new(
         Some(mol),
         camera.view_projection().data,
         Some(camera.position()),
         camera.fov_y(),
-        rotation.rotate_vec(Vec3::new(1.0, 0.0, 0.0)),
-        rotation.rotate_vec(Vec3::new(0.0, 1.0, 0.0)),
-        rotation.rotate_vec(Vec3::new(0.0, 0.0, 1.0)),
+        camera.right(),
+        camera.up(),
+        camera.forward(),
         default_color_fn,
         None,
         inputs.style,
@@ -496,15 +494,16 @@ fn schematic_draws_wireframe_parts_thin_and_spheres_parts_as_beads() {
         &frame(&mol, &camera, &inputs(&mixed)),
     );
     let background = px(&base, (2, 2));
-    // The ring is left of the first chain atom, the chain right of it.
+    // Looking along +z, +x is on the left: the ring is right of the first
+    // chain atom, the chain left of it.
     let split = project(&camera, mol.atoms[6].position).0;
     let (ring_base, ring) = (
-        drawn_in(&base, background, 0, split),
-        drawn_in(&image, background, 0, split),
-    );
-    let (chain_base, chain) = (
         drawn_in(&base, background, split, SIZE),
         drawn_in(&image, background, split, SIZE),
+    );
+    let (chain_base, chain) = (
+        drawn_in(&base, background, 0, split),
+        drawn_in(&image, background, 0, split),
     );
     assert!(chain_base > 200, "the chain is drawn: {chain_base}");
     assert!(

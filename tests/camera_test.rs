@@ -27,23 +27,17 @@ fn test_orbital_camera_look_at() {
 
 #[test]
 fn test_orbital_camera_pan() {
-    let mut cam = OrbitalCamera::default(); // Center 0,0,0, R=10, Looking -Z? No default R=10 at (0,0,10) looking -Z.
-                                            // Default: Center=0,0,0. Rot=Identity. Radius=10.
-                                            // Pos = 0 + I * (0,0,10) = (0,0,10).
-                                            // Target = 0,0,0.
-                                            // Fwd (Screen In) = -Z.
-                                            // Right = +X. Up = +Y.
+    // At (0, 0, -10) looking along +z with +y up: right on screen is -x.
+    let mut cam = OrbitalCamera::default();
 
-    // Pan right (x=1.0).
-    // center += Right * 1.0 = (1.0, 0, 0).
+    // Dragging the scene right moves the camera left, to +x.
     cam.pan(Vec2::new(1.0, 0.0));
 
-    assert!((cam.center - Vec3::new(-1.0, 0.0, 0.0)).magnitude() < 1e-5);
+    assert!((cam.center - Vec3::new(1.0, 0.0, 0.0)).magnitude() < 1e-5);
 
-    // Position should also shift by (1,0,0)
+    // The eye shifts along.
     let pos = cam.position();
-    // Original pos (0,0,-10). New should be (-1,0,-10).
-    assert!((pos - Vec3::new(-1.0, 0.0, -10.0)).magnitude() < 1e-5);
+    assert!((pos - Vec3::new(1.0, 0.0, -10.0)).magnitude() < 1e-5);
 }
 
 #[test]
