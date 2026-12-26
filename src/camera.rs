@@ -1,6 +1,23 @@
 use lin_alg::f32::{Mat4, Quaternion, Vec2, Vec3};
 
+/// The camera-space axis that points right on screen.
+///
+/// The world is right-handed. Looking along +Z with +Y up, right is -X; taking
+/// +X instead would show everything as its mirror image, and an (R) centre
+/// would look like an (S) one.
+const RIGHT: Vec3 = Vec3 {
+    x: -1.0,
+    y: 0.0,
+    z: 0.0,
+};
+
+/// A viewpoint. [`Camera::camera_rotation`] turns +Z into the viewing direction
+/// and +Y into the up direction; right on screen is [`Camera::right`], which is
+/// the rotated **-X**.
 pub trait Camera {
+    /// World space to view space: x right, y up, z into the screen. View space
+    /// is left-handed, as the projection expects, so this matrix contains a
+    /// reflection; the picture itself is not mirrored.
     fn view_matrix(&self) -> Mat4;
     fn projection_matrix(&self) -> Mat4;
     fn view_projection(&self) -> Mat4 {
@@ -10,6 +27,16 @@ pub trait Camera {
     fn position(&self) -> Vec3;
     fn target(&self) -> Vec3;
     fn up(&self) -> Vec3;
+
+    /// World-space direction that points right on screen.
+    fn right(&self) -> Vec3 {
+        self.camera_rotation().rotate_vec(RIGHT)
+    }
+
+    /// World-space viewing direction.
+    fn forward(&self) -> Vec3 {
+        self.camera_rotation().rotate_vec(Vec3::new(0.0, 0.0, 1.0))
+    }
 
     fn set_aspect(&mut self, aspect: f32);
 
@@ -67,15 +94,20 @@ pub trait Camera {
         let x = ndc_x * (width / height) * tan_half;
         let y = ndc_y * tan_half;
 
-        // Camera-space forward is +Z in this viewer convention.
-        let dir_camera = Vec3::new(x, y, 1.0).to_normalized();
-        let dir_world = self
-            .camera_rotation()
-            .rotate_vec(dir_camera)
-            .to_normalized();
+        let dir_world = (self.right() * x + self.up() * y + self.forward()).to_normalized();
 
         (self.position(), dir_world)
     }
+}
+
+/// The view matrix of a camera at `position`, see [`Camera::view_matrix`].
+fn view_matrix(rotation: Quaternion, position: Vec3) -> Mat4 {
+    let mut to_view = rotation.inverse().to_matrix();
+    // Camera space has x to the left: negate the row that yields view x.
+    for column in 0..4 {
+        to_view.data[column * 4] *= -1.0;
+    }
+    to_view * Mat4::new_translation(-position)
 }
 
 // =========================================================================
@@ -146,9 +178,7 @@ impl OrbitalCamera {
 
 impl Camera for OrbitalCamera {
     fn view_matrix(&self) -> Mat4 {
-        let rot_inv = self.rotation.inverse().to_matrix();
-        let trans = Mat4::new_translation(-self.position());
-        rot_inv * trans
+        view_matrix(self.rotation, self.position())
     }
     fn camera_rotation(&self) -> Quaternion {
         self.rotation
@@ -176,7 +206,7 @@ impl Camera for OrbitalCamera {
 
     fn orbit(&mut self, delta_x: f32, delta_y: f32) {
         // Calculate rotation axis in world space
-        let local_axis = Vec3::new(delta_y, delta_x, 0.0);
+        let local_axis = Vec3::new(delta_y, -delta_x, 0.0);
         if local_axis.magnitude() < 1e-8 {
             return;
         }
@@ -194,8 +224,8 @@ impl Camera for OrbitalCamera {
         // Pan moves the center.
         // Move along local Right and Up.
         let scale = self.radius * 0.1; // Adjust pan speed based on distance
-        let right = self.rotation.rotate_vec(Vec3::new(1.0, 0.0, 0.0)) * -scale;
-        let up = self.rotation.rotate_vec(Vec3::new(0.0, 1.0, 0.0)) * scale;
+        let right = self.right() * -scale;
+        let up = self.up() * scale;
 
         self.center += right * delta.x + up * delta.y;
     }
@@ -238,8 +268,8 @@ impl Camera for OrbitalCamera {
 /// A first-person camera: it rotates in place around its own eye and moves
 /// through the scene, rather than orbiting a target.
 ///
-/// Uses the same conventions as [`OrbitalCamera`] (left-handed, camera-space
-/// +Z forward), so the two can be swapped with [`FlyCamera::from_orbital`] and
+/// Uses the same conventions as [`OrbitalCamera`] (see [`Camera`]), so the two
+/// can be swapped with [`FlyCamera::from_orbital`] and
 /// [`OrbitalCamera::from_fly`] without the view jumping.
 pub struct FlyCamera {
     pub position: Vec3,
@@ -277,7 +307,7 @@ impl FlyCamera {
 
     /// World-space right direction.
     pub fn right(&self) -> Vec3 {
-        self.rotation.rotate_vec(Vec3::new(1.0, 0.0, 0.0))
+        self.rotation.rotate_vec(RIGHT)
     }
 
     /// Turn in place: `yaw` radians about the camera's own up axis (positive
@@ -287,26 +317,24 @@ impl FlyCamera {
     pub fn look(&mut self, yaw: f32, pitch: f32) {
         if yaw != 0.0 {
             let axis = self.up().to_normalized();
-            self.rotation = Quaternion::from_axis_angle(axis, yaw) * self.rotation;
+            self.rotation = Quaternion::from_axis_angle(axis, -yaw) * self.rotation;
         }
         if pitch != 0.0 {
             let axis = self.right().to_normalized();
-            self.rotation = Quaternion::from_axis_angle(axis, pitch) * self.rotation;
+            self.rotation = Quaternion::from_axis_angle(axis, -pitch) * self.rotation;
         }
         self.rotation = self.rotation.to_normalized();
     }
 
-    /// Move by `local` in camera space: x = right, y = up, z = forward.
+    /// Move by `local`: x = right, y = up, z = forward.
     pub fn translate_local(&mut self, local: Vec3) {
-        self.position += self.rotation.rotate_vec(local);
+        self.position += self.right() * local.x + self.up() * local.y + self.forward() * local.z;
     }
 }
 
 impl Camera for FlyCamera {
     fn view_matrix(&self) -> Mat4 {
-        let rot_inv = self.rotation.inverse().to_matrix();
-        let trans = Mat4::new_translation(-self.position);
-        rot_inv * trans
+        view_matrix(self.rotation, self.position)
     }
 
     fn projection_matrix(&self) -> Mat4 {

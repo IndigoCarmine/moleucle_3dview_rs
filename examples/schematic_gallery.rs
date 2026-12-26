@@ -271,15 +271,14 @@ fn frame_state<'a>(
     atom_colors: Option<&'a [[f32; 4]]>,
     revision: u64,
 ) -> RenderFrameState<'a> {
-    let rot = camera.camera_rotation();
     RenderFrameState::new(
         Some(mol),
         camera.view_projection().data,
         Some(camera.position()),
         camera.fov_y(),
-        rot.rotate_vec(Vec3::new(1.0, 0.0, 0.0)),
-        rot.rotate_vec(Vec3::new(0.0, 1.0, 0.0)),
-        rot.rotate_vec(Vec3::new(0.0, 0.0, 1.0)),
+        camera.right(),
+        camera.up(),
+        camera.forward(),
         default_color_fn,
         None,
         RenderStyle::BallStick,

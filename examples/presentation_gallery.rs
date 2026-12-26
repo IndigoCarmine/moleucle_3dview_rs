@@ -368,15 +368,14 @@ fn frame<'a>(
     clear: [f32; 4],
 ) -> RenderFrameState<'a> {
     let camera = scene.camera;
-    let rotation = camera.camera_rotation();
     RenderFrameState::new(
         Some(scene.molecule),
         camera.view_projection().data,
         Some(camera.position()),
         camera.fov_y(),
-        rotation.rotate_vec(Vec3::new(1.0, 0.0, 0.0)),
-        rotation.rotate_vec(Vec3::new(0.0, 1.0, 0.0)),
-        rotation.rotate_vec(Vec3::new(0.0, 0.0, 1.0)),
+        camera.right(),
+        camera.up(),
+        camera.forward(),
         default_color_fn,
         None,
         style,

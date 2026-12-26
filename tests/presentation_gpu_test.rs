@@ -53,7 +53,6 @@ fn render(
         .ensure_resources(state, SIZE, SIZE)
         .expect("resources");
     let camera = camera();
-    let rotation = camera.camera_rotation();
     let radii = vec![R; molecule.atoms.len()];
     let colors = vec![[0.8, 0.8, 0.8, 1.0]; molecule.atoms.len()];
     let frame = RenderFrameState::new(
@@ -61,9 +60,9 @@ fn render(
         camera.view_projection().data,
         Some(camera.position()),
         camera.fov_y(),
-        rotation.rotate_vec(Vec3::new(1.0, 0.0, 0.0)),
-        rotation.rotate_vec(Vec3::new(0.0, 1.0, 0.0)),
-        rotation.rotate_vec(Vec3::new(0.0, 0.0, 1.0)),
+        camera.right(),
+        camera.up(),
+        camera.forward(),
         default_color_fn,
         None,
         renderer.render_style(),
@@ -122,14 +121,15 @@ fn ambient_occlusion_darkens_the_contact_between_two_spheres() {
     let Some(state) = render_state() else {
         return;
     };
-    let single = atoms(&[Vec3::new(-R, 0.0, 0.0)]);
-    let pair = atoms(&[Vec3::new(-R, 0.0, 0.0), Vec3::new(R, 0.0, 0.0)]);
+    // Looking along +z, +x is on the left.
+    let single = atoms(&[Vec3::new(R, 0.0, 0.0)]);
+    let pair = atoms(&[Vec3::new(R, 0.0, 0.0), Vec3::new(-R, 0.0, 0.0)]);
     let white = [1.0, 1.0, 1.0, 1.0];
 
     // A point on the left sphere just beside the contact, and the same
     // point when the right sphere is absent (the isolated sphere's rim).
-    let (x, y) = project(Vec3::new(-0.12 * R, 0.0, 0.0));
-    let (cx, cy) = project(Vec3::new(-R, 0.0, 0.0));
+    let (x, y) = project(Vec3::new(0.12 * R, 0.0, 0.0));
+    let (cx, cy) = project(Vec3::new(R, 0.0, 0.0));
 
     let single_ao = render(&state, plain_look(1.0), &single, white);
     let pair_ao = render(&state, plain_look(1.0), &pair, white);
@@ -151,7 +151,7 @@ fn ambient_occlusion_darkens_the_contact_between_two_spheres() {
         "without AO the neighbour does not change it ({darkening_off})"
     );
     // The far side of the sphere is untouched by the neighbour.
-    let (fx, fy) = project(Vec3::new(-1.6 * R, 0.0, 0.0));
+    let (fx, fy) = project(Vec3::new(1.6 * R, 0.0, 0.0));
     assert!((luma(&single_ao, fx, fy) - luma(&pair_ao, fx, fy)).abs() < 8.0);
     // And the centre stays bright.
     assert!(luma(&pair_ao, cx, cy) > 120.0);

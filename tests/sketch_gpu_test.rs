@@ -65,15 +65,14 @@ fn frame<'a>(
     radii: Option<&'a [f32]>,
     clear: [f32; 4],
 ) -> RenderFrameState<'a> {
-    let r = camera.camera_rotation();
     RenderFrameState::new(
         Some(molecule),
         camera.view_projection().data,
         Some(camera.position()),
         camera.fov_y(),
-        r.rotate_vec(Vec3::new(1.0, 0.0, 0.0)),
-        r.rotate_vec(Vec3::new(0.0, 1.0, 0.0)),
-        r.rotate_vec(Vec3::new(0.0, 0.0, 1.0)),
+        camera.right(),
+        camera.up(),
+        camera.forward(),
         default_color_fn,
         None,
         style,
@@ -566,15 +565,14 @@ fn drafts_while_moving_and_refines_when_still() {
     cam.radius = 1.0;
     let step = |renderer: &mut SketchRenderer, cam: &OrbitalCamera| {
         let low = renderer.is_low_mode();
-        let r = cam.camera_rotation();
         let f = RenderFrameState::new(
             Some(&molecule),
             cam.view_projection().data,
             Some(cam.position()),
             cam.fov_y(),
-            r.rotate_vec(Vec3::new(1.0, 0.0, 0.0)),
-            r.rotate_vec(Vec3::new(0.0, 1.0, 0.0)),
-            r.rotate_vec(Vec3::new(0.0, 0.0, 1.0)),
+            cam.right(),
+            cam.up(),
+            cam.forward(),
             default_color_fn,
             None,
             RenderStyle::BallOnly,

@@ -57,15 +57,14 @@ fn render(
     renderer
         .ensure_resources(state, SIZE, SIZE)
         .expect("resources");
-    let rotation = camera.camera_rotation();
     let frame = RenderFrameState::new(
         Some(molecule),
         camera.view_projection().data,
         Some(camera.position()),
         camera.fov_y(),
-        rotation.rotate_vec(Vec3::new(1.0, 0.0, 0.0)),
-        rotation.rotate_vec(Vec3::new(0.0, 1.0, 0.0)),
-        rotation.rotate_vec(Vec3::new(0.0, 0.0, 1.0)),
+        camera.right(),
+        camera.up(),
+        camera.forward(),
         default_color_fn,
         None,
         RenderStyle::BallStick,
@@ -117,9 +116,8 @@ fn project(camera: &OrbitalCamera, p: Vec3) -> (f32, f32) {
 
 /// The camera's right, up and towards-the-eye directions in the world.
 fn camera_axes(camera: &OrbitalCamera) -> (Vec3, Vec3, Vec3) {
-    let rotation = camera.camera_rotation();
-    let right = rotation.rotate_vec(Vec3::new(1.0, 0.0, 0.0));
-    let up = rotation.rotate_vec(Vec3::new(0.0, 1.0, 0.0));
+    let right = camera.right();
+    let up = camera.up();
     let towards_eye = (camera.position() - camera.center).to_normalized();
     (right, up, towards_eye)
 }

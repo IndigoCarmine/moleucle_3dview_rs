@@ -15,6 +15,9 @@ pub struct RenderFrameState<'a> {
     pub view_proj: [f32; 16],
     pub camera_position: Option<Vec3>,
     pub fov_y: f32,
+    /// World-space direction that points right on screen
+    /// ([`crate::Camera::right`]). [`RenderFrameState::new`] turns it round if
+    /// it disagrees with `view_proj`.
     pub camera_right: Vec3,
     pub camera_up: Vec3,
     pub camera_forward: Vec3,
@@ -92,6 +95,14 @@ impl<'a> RenderFrameState<'a> {
         is_low_mode: bool,
         molecule_opacity: f32,
     ) -> Self {
+        // Hosts used to derive this as the camera rotation's +X, which points
+        // left. `view_proj` decides: its first row is what makes screen x grow.
+        let to_screen_x = Vec3::new(view_proj[0], view_proj[4], view_proj[8]);
+        let camera_right = if to_screen_x.dot(camera_right) < 0.0 {
+            camera_right * -1.0
+        } else {
+            camera_right
+        };
         Self {
             molecule,
             // No caller-supplied revision means we cannot know whether anything

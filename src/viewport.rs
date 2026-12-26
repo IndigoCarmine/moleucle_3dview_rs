@@ -665,10 +665,9 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
                 None => base.data,
             }
         };
-        let cam_rot = self.camera.get().camera_rotation();
-        let camera_right = cam_rot.rotate_vec(Vec3::new(1.0, 0.0, 0.0));
-        let camera_up = cam_rot.rotate_vec(Vec3::new(0.0, 1.0, 0.0));
-        let camera_forward = cam_rot.rotate_vec(Vec3::new(0.0, 0.0, 1.0));
+        let camera_right = self.camera.get().right();
+        let camera_up = self.camera.get().up();
+        let camera_forward = self.camera.get().forward();
 
         self.offscreen
             .ensure_resources(render_state, render_w, render_h)?;
@@ -756,10 +755,9 @@ impl<R: MoleculeRenderer> InteractiveMoleculeViewport<R> {
 
         self.fit_clip_planes();
         let view_proj = self.camera.get().view_projection().data;
-        let cam_rot = self.camera.get().camera_rotation();
-        let camera_right = cam_rot.rotate_vec(Vec3::new(1.0, 0.0, 0.0));
-        let camera_up = cam_rot.rotate_vec(Vec3::new(0.0, 1.0, 0.0));
-        let camera_forward = cam_rot.rotate_vec(Vec3::new(0.0, 0.0, 1.0));
+        let camera_right = self.camera.get().right();
+        let camera_up = self.camera.get().up();
+        let camera_forward = self.camera.get().forward();
 
         let frame = RenderFrameState::new(
             self.viewer.molecule.as_ref(),
